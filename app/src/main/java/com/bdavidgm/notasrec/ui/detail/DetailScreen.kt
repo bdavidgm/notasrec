@@ -110,6 +110,7 @@ import com.bdavidgm.notasrec.ui.util.noteTimestampLabel
 import com.bdavidgm.notasrec.ui.util.suggestedNoteExportFileName
 import com.bdavidgm.notasrec.ui.util.suggestedNoteExportPdfFileName
 import com.bdavidgm.notasrec.ui.util.suggestedNoteExportZipFileName
+import com.bdavidgm.notasrec.ui.util.textNoteStats
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import java.util.Locale
@@ -133,6 +134,7 @@ fun DetailScreen(
     var overflowOpen by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var showCopyDialog by remember { mutableStateOf(false) }
+    var showPropertiesDialog by remember { mutableStateOf(false) }
     var showManageTags by remember { mutableStateOf(false) }
     var showReminderDialog by remember { mutableStateOf(false) }
     var copyOptions by remember { mutableStateOf(NoteCopyOptions()) }
@@ -494,6 +496,50 @@ fun DetailScreen(
         )
     }
 
+    if (showPropertiesDialog) {
+        val note = nwt?.note
+        val stats = remember {
+            textNoteStats(viewModel.currentSharingBody())
+        }
+        AlertDialog(
+            onDismissRequest = { showPropertiesDialog = false },
+            title = { Text(stringResource(R.string.dialog_note_properties_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PropertiesRow(
+                        label = stringResource(R.string.properties_created),
+                        value = formatNoteInstant(note?.createdAtMillis ?: 0L),
+                    )
+                    PropertiesRow(
+                        label = stringResource(R.string.properties_updated),
+                        value = formatNoteInstant(note?.updatedAtMillis ?: 0L),
+                    )
+                    PropertiesRow(
+                        label = stringResource(R.string.properties_characters),
+                        value = stats.characters.toString(),
+                    )
+                    PropertiesRow(
+                        label = stringResource(R.string.properties_words),
+                        value = stats.words.toString(),
+                    )
+                    PropertiesRow(
+                        label = stringResource(R.string.properties_paragraphs),
+                        value = stats.paragraphs.toString(),
+                    )
+                    PropertiesRow(
+                        label = stringResource(R.string.properties_line_breaks),
+                        value = stats.lineBreaks.toString(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPropertiesDialog = false }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            },
+        )
+    }
+
     if (showReminderDialog) {
         val note = nwt?.note
         ReminderDialog(
@@ -575,6 +621,15 @@ fun DetailScreen(
                             showCopyDialog = true
                         },
                     )
+                    if (NoteKind.fromStored(nwt?.note?.kind) == NoteKind.TEXT) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_note_properties)) },
+                            onClick = {
+                                overflowOpen = false
+                                showPropertiesDialog = true
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_export_note)) },
                         onClick = {
@@ -1412,6 +1467,25 @@ private fun ManageTagCheckRow(
         }
     }
     HorizontalDivider()
+}
+
+@Composable
+private fun PropertiesRow(
+    label: String,
+    value: String,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = NegroTexto.copy(alpha = 0.7f),
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyLarge,
+            color = NegroTexto,
+        )
+    }
 }
 
 @Composable

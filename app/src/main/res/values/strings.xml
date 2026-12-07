@@ -132,6 +132,15 @@
     <string name="action_export">Exportar</string>
     <string name="action_export_note">Exportar nota…</string>
     <string name="action_copy_note">Copiar nota…</string>
+    <string name="action_note_properties">Propiedades…</string>
+    <string name="dialog_note_properties_title">Propiedades</string>
+    <string name="properties_created">Fecha de creación</string>
+    <string name="properties_updated">Fecha de última edición</string>
+    <string name="properties_characters">Caracteres</string>
+    <string name="properties_words">Palabras</string>
+    <string name="properties_paragraphs">Párrafos</string>
+    <string name="properties_line_breaks">Cambios de línea</string>
+    <string name="action_close">Cerrar</string>
     <string name="dialog_copy_note_title">Copiar nota</string>
     <string name="copy_option_title">Título</string>
     <string name="copy_option_body">Texto</string>
