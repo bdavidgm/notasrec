@@ -22,8 +22,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -109,20 +107,6 @@ class DetailViewModel(
             }
             _draftTitle.value = first.note.title
             _draftContent.value = first.note.content
-        }
-        // Autoguardado fuera de la composición: la UI no vuelve a leer los drafts
-        // para programar el debounce en cada pulsación.
-        viewModelScope.launch {
-            combine(_draftTitle, _draftContent, ::Pair)
-                .debounce(750)
-                .collectLatest { (title, content) ->
-                    if (!_isEditing.value) return@collectLatest
-                    repository.persistDraftIfChanged(
-                        noteId = noteId,
-                        title = title,
-                        content = content,
-                    )
-                }
         }
     }
 
