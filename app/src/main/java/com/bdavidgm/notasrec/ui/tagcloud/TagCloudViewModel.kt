@@ -28,9 +28,19 @@ class TagCloudViewModel(
     private val allNotes = repository.observeNoteSummaries("%")
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /**
+     * Con selección vacía: todas las etiquetas.
+     * Con N etiquetas elegidas: solo las que aparecen en al menos una nota que
+     * tenga las N (AND). El contador es el de esas notas coincidentes.
+     */
     val tags = combine(allNotes, _selectedTagIds) { notes, selected ->
+        val matching = if (selected.isEmpty()) {
+            notes
+        } else {
+            notes.filter { n -> selected.all { tid -> n.tags.any { it.id == tid } } }
+        }
         val perTag = linkedMapOf<Long, Pair<String, MutableSet<Long>>>()
-        for (n in notes) {
+        for (n in matching) {
             for (t in n.tags) {
                 val entry = perTag.getOrPut(t.id) { t.name to mutableSetOf() }
                 entry.second.add(n.id)
