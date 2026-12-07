@@ -336,6 +336,14 @@ class NotasRepository(
         touchNote(track.noteId)
     }
 
+    suspend fun renameAudioTrack(trackId: Long, displayName: String) {
+        val track = dao.getAudioById(trackId) ?: return
+        val trimmed = displayName.trim().take(80)
+        if (trimmed.isEmpty() || trimmed == track.displayName) return
+        dao.updateAudioDisplayName(trackId, trimmed)
+        touchNote(track.noteId)
+    }
+
     /** Pistas de la nota y de sus hijas, con un nombre estable dentro del ZIP. */
     suspend fun exportAudioFiles(rootId: Long): List<NoteExportPhoto> {
         val out = mutableListOf<NoteExportPhoto>()

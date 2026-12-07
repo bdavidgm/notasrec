@@ -15,9 +15,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -27,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +37,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -176,15 +181,29 @@ private fun AudioTrackList(
         Spacer(Modifier.height(8.dp))
     }
 
+    var renameTrack by remember { mutableStateOf<NoteAudioEntity?>(null) }
+
     tracks.forEach { track ->
         AudioTrackRow(
             track = track,
             playing = playback.playingId == track.id,
             isEditing = isEditing,
             onToggle = { playback.toggle(track) },
+            onRename = { renameTrack = track },
             onDelete = {
                 if (playback.playingId == track.id) playback.release()
                 viewModel.deleteAudioTrack(track.id)
+            },
+        )
+    }
+
+    renameTrack?.let { track ->
+        RenameAudioDialog(
+            initialName = track.displayName,
+            onDismiss = { renameTrack = null },
+            onConfirm = { name ->
+                viewModel.renameAudioTrack(track.id, name)
+                renameTrack = null
             },
         )
     }
@@ -226,6 +245,7 @@ private fun AudioTrackRow(
     playing: Boolean,
     isEditing: Boolean,
     onToggle: () -> Unit,
+    onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
     Row(
@@ -257,6 +277,13 @@ private fun AudioTrackRow(
             }
         }
         if (isEditing) {
+            IconButton(onClick = onRename) {
+                Icon(
+                    imageVector = Icons.Filled.Edit,
+                    contentDescription = stringResource(R.string.cd_rename_audio),
+                    tint = NegroTexto.copy(alpha = 0.55f),
+                )
+            }
             IconButton(onClick = onDelete) {
                 Icon(
                     imageVector = Icons.Filled.Close,
@@ -266,6 +293,55 @@ private fun AudioTrackRow(
             }
         }
     }
+}
+
+@Composable
+private fun RenameAudioDialog(
+    initialName: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var name by remember(initialName) { mutableStateOf(initialName) }
+    val focusRequester = remember { FocusRequester() }
+    val canSave = name.trim().isNotEmpty()
+
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.dialog_rename_audio_title)) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it.take(80) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester),
+                singleLine = true,
+                label = { Text(stringResource(R.string.field_audio_name)) },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Celeste,
+                    unfocusedBorderColor = Celeste,
+                    cursorColor = NegroTexto,
+                ),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(name) },
+                enabled = canSave,
+            ) {
+                Text(stringResource(R.string.action_rename_audio))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
 }
 
 private fun formatAudioDuration(millis: Long): String {

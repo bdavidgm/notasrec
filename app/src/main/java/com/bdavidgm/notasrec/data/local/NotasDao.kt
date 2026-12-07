@@ -186,6 +186,9 @@ interface NotasDao {
     @Insert
     suspend fun insertAudio(audio: NoteAudioEntity): Long
 
+    @Query("UPDATE note_audios SET displayName = :displayName WHERE id = :id")
+    suspend fun updateAudioDisplayName(id: Long, displayName: String): Int
+
     @Query("DELETE FROM note_audios WHERE id = :id")
     suspend fun deleteAudioById(id: Long): Int
 }

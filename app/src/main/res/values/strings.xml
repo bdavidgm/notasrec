@@ -15,7 +15,11 @@
     <string name="audio_recording">Grabando…</string>
     <string name="cd_play_audio">Reproducir pista</string>
     <string name="cd_pause_audio">Pausar pista</string>
+    <string name="cd_rename_audio">Renombrar pista</string>
     <string name="cd_remove_audio">Quitar pista</string>
+    <string name="dialog_rename_audio_title">Renombrar audio</string>
+    <string name="field_audio_name">Nombre</string>
+    <string name="action_rename_audio">Guardar</string>
     <string name="action_add_reminder">Agregar recordatorio</string>
     <string name="action_save_reminder">Guardar</string>
     <string name="reminder_day">Día: %1$s</string>

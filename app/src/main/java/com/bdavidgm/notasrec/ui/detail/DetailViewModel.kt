@@ -277,6 +277,10 @@ class DetailViewModel(
         viewModelScope.launch { repository.deleteAudioTrack(trackId) }
     }
 
+    fun renameAudioTrack(trackId: Long, displayName: String) {
+        viewModelScope.launch { repository.renameAudioTrack(trackId, displayName) }
+    }
+
     fun saveReminder(
         triggerAtMillis: Long,
         withSound: Boolean,
