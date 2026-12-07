@@ -1,5 +1,6 @@
 package com.bdavidgm.notasrec.ui.detail
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -12,7 +13,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -114,8 +117,11 @@ import com.mohamedrejeb.richeditor.model.RichTextState
 import com.mohamedrejeb.richeditor.ui.BasicRichTextEditor
 import com.mohamedrejeb.richeditor.ui.material3.RichText
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -662,6 +668,24 @@ private fun paragraphEnd(state: RichTextState, cursor: Int): Int {
     return range?.end ?: textLength
 }
 
+/**
+ * rc10 corrige el cursor tras cada toque usando el índice de línea visual como
+ * índice de párrafo: con líneas ajustadas, cualquier toque por debajo de la
+ * línea N (N = nº de párrafos) se descarta y el cursor no se mueve. Se le
+ * ocultan las pulsaciones y la corrección real se hace en [BodyTextBlock].
+ */
+private class TapInteractionSource(
+    private val delegate: MutableInteractionSource = MutableInteractionSource(),
+) : MutableInteractionSource by delegate {
+    val presses: Flow<PressInteraction.Press> = delegate.interactions.filterIsInstance()
+
+    override val interactions: Flow<Interaction> =
+        delegate.interactions.filterNot { it is PressInteraction }
+}
+
+/** Margen entre la pulsación y el cambio de cursor que provoca. */
+private const val TAP_SELECTION_WINDOW_MS = 1_000L
+
 /** Acceso al contenido vivo de un bloque de texto (aún sin volcar al borrador). */
 private class BodyTextHandle(
     val snapshot: () -> String,
@@ -1100,7 +1124,7 @@ private fun BodyTextBlock(
     // El round-trip del Markdown normaliza (listas, énfasis…), así que la
     // referencia es lo que el editor devuelve, no lo que se le dio.
     var lastKnown by remember { mutableStateOf(exportEditorMarkdown(state.toPureMarkdown())) }
-    val interactionSource = remember { MutableInteractionSource() }
+    val interactionSource = remember { TapInteractionSource() }
     val focusRequester = remember { FocusRequester() }
     var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val currentOnEdited by rememberUpdatedState(onEdited)
@@ -1165,6 +1189,33 @@ private fun BodyTextBlock(
                 }
                 if (state.selectedLinkUrl == null) return@collect
                 state.selection = TextRange(offset + 1)
+            }
+    }
+
+    // Tocar a la derecha del final de un párrafo deja el cursor tras el separador,
+    // es decir, al comienzo de la línea siguiente. Se devuelve a la línea tocada.
+    LaunchedEffect(state) {
+        var lastTap: Pair<Float, Long>? = null
+        launch {
+            interactionSource.presses.collect { press ->
+                lastTap = press.pressPosition.y to SystemClock.uptimeMillis()
+            }
+        }
+        var previousText = state.annotatedString.text
+        snapshotFlow { state.annotatedString.text to state.selection }
+            .collect { (text, selection) ->
+                val textChanged = text != previousText
+                previousText = text
+                val (tapY, tapAt) = lastTap ?: return@collect
+                if (textChanged || !selection.collapsed) return@collect
+                if (SystemClock.uptimeMillis() - tapAt > TAP_SELECTION_WINDOW_MS) return@collect
+                lastTap = null
+                val layout = textLayout ?: return@collect
+                val offset = selection.min
+                if (offset == 0 || offset > layout.layoutInput.text.length) return@collect
+                if (layout.getLineForOffset(offset) > layout.getLineForVerticalPosition(tapY)) {
+                    state.selection = TextRange(offset - 1)
+                }
             }
     }
 
