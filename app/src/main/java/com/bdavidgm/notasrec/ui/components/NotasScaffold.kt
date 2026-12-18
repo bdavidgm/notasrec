@@ -90,6 +90,7 @@ fun NotasScaffold(
     modifier: Modifier = Modifier,
     navigationIcon: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
+    topBar: (@Composable () -> Unit)? = null,
     snackbarHostState: SnackbarHostState? = null,
     floatingActionButton: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
@@ -102,18 +103,22 @@ fun NotasScaffold(
             }
         },
         topBar = {
-            TopAppBar(
-                title = { Text(title, color = NegroTexto) },
-                navigationIcon = navigationIcon,
-                actions = actions,
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Celeste,
-                    scrolledContainerColor = CelestePressed,
-                    navigationIconContentColor = NegroTexto,
-                    titleContentColor = NegroTexto,
-                    actionIconContentColor = NegroTexto,
-                ),
-            )
+            if (topBar != null) {
+                topBar()
+            } else {
+                TopAppBar(
+                    title = { Text(title, color = NegroTexto) },
+                    navigationIcon = navigationIcon,
+                    actions = actions,
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Celeste,
+                        scrolledContainerColor = CelestePressed,
+                        navigationIconContentColor = NegroTexto,
+                        titleContentColor = NegroTexto,
+                        actionIconContentColor = NegroTexto,
+                    ),
+                )
+            }
         },
         floatingActionButton = floatingActionButton,
         content = content,

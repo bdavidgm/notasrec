@@ -963,6 +963,14 @@ internal fun RichMarkdownDraftEditor(
         }
     }
 
+    LaunchedEffect(viewModel) {
+        viewModel.forcedBodyContent.collect { remote ->
+            userEdited = true
+            body.load(remote)
+            lastPushed = remote
+        }
+    }
+
     DisposableEffect(viewModel) {
         viewModel.setBodySnapshotProvider { body.currentMarkdown() }
         onDispose {

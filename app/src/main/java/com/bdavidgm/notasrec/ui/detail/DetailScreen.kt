@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -49,6 +51,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,13 +62,16 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -75,7 +81,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
@@ -86,9 +94,15 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -105,6 +119,7 @@ import com.bdavidgm.notasrec.ui.theme.NegroTexto
 import com.bdavidgm.notasrec.ui.util.NoteCopyOptions
 import com.bdavidgm.notasrec.ui.util.NoteExportFormat
 import com.bdavidgm.notasrec.ui.util.buildNoteCopyText
+import com.bdavidgm.notasrec.ui.util.findMatchStarts
 import com.bdavidgm.notasrec.ui.util.formatNoteInstant
 import com.bdavidgm.notasrec.ui.util.noteTimestampLabel
 import com.bdavidgm.notasrec.ui.util.suggestedNoteExportFileName
@@ -114,6 +129,7 @@ import com.bdavidgm.notasrec.ui.util.textNoteStats
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private fun String.toExportFormat(): NoteExportFormat? =
     runCatching { NoteExportFormat.valueOf(this) }.getOrNull()
@@ -135,8 +151,15 @@ fun DetailScreen(
     var showExportDialog by remember { mutableStateOf(false) }
     var showCopyDialog by remember { mutableStateOf(false) }
     var showPropertiesDialog by remember { mutableStateOf(false) }
+    var isFinding by remember { mutableStateOf(false) }
+    var isReplacing by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var replaceText by remember { mutableStateOf("") }
+    var findMatchIndex by remember { mutableIntStateOf(-1) }
+    var findNavToken by remember { mutableIntStateOf(0) }
     var showManageTags by remember { mutableStateOf(false) }
     var showReminderDialog by remember { mutableStateOf(false) }
+    var exiting by remember { mutableStateOf(false) }
     var copyOptions by remember { mutableStateOf(NoteCopyOptions()) }
     // rememberSaveable: al abrir el selector el proceso puede morir y, sin esto,
     // al volver pendingExportFormat sería null y la exportación no arrancaría.
@@ -259,8 +282,48 @@ fun DetailScreen(
 
     LaunchedEffect(nwt?.note?.updatedAtMillis, isEditing) {
         val note = nwt ?: return@LaunchedEffect
-        if (!isEditing) {
+        if (!isEditing && !isFinding) {
             viewModel.onLoadedNote(note)
+        }
+    }
+
+    fun exitFind() {
+        isFinding = false
+        isReplacing = false
+        findQuery = ""
+        replaceText = ""
+        findMatchIndex = -1
+    }
+
+    val findBody = if (isFinding) {
+        viewModel.draftContent.collectAsStateWithLifecycle().value
+    } else {
+        ""
+    }
+    val findStarts = remember(isFinding, findQuery, findBody) {
+        if (!isFinding || findQuery.isEmpty()) emptyList() else findMatchStarts(findBody, findQuery)
+    }
+    val effectiveFindIndex = when {
+        findStarts.isEmpty() -> -1
+        findMatchIndex in findStarts.indices -> findMatchIndex
+        else -> 0
+    }
+    val findState = remember(isFinding, findQuery, findStarts, effectiveFindIndex, findNavToken) {
+        InNoteFindState(
+            active = isFinding,
+            query = findQuery,
+            matchStarts = findStarts,
+            activeIndex = effectiveFindIndex,
+            navToken = findNavToken,
+        )
+    }
+
+    fun exitNote() {
+        if (exiting) return
+        exiting = true
+        scope.launch {
+            viewModel.finishAndExit()
+            onNavigateBack()
         }
     }
 
@@ -268,11 +331,12 @@ fun DetailScreen(
         showManageTags = false
     }
 
-    BackHandler(enabled = isEditing && !showManageTags) {
-        scope.launch {
-            viewModel.saveDraftIfEditing()
-            onNavigateBack()
-        }
+    BackHandler(enabled = isFinding && !showManageTags) {
+        exitFind()
+    }
+
+    BackHandler(enabled = !showManageTags && !isFinding) {
+        exitNote()
     }
 
     val titleBar = nwt?.note?.title?.takeIf { it.isNotBlank() }
@@ -555,19 +619,71 @@ fun DetailScreen(
     NotasScaffold(
         title = titleBar,
         snackbarHostState = snackbarHostState,
-        navigationIcon = {
-            IconButton(
-                onClick = {
-                    if (isEditing) {
-                        scope.launch {
-                            viewModel.saveDraftIfEditing()
-                            onNavigateBack()
+        topBar = if (isFinding) {
+            {
+                FindTopBar(
+                    query = findQuery,
+                    replacement = replaceText,
+                    showReplace = isReplacing,
+                    matchCount = findStarts.size,
+                    activeIndex = effectiveFindIndex,
+                    onQueryChange = { next ->
+                        if (isEditing && next.isNotEmpty() && viewModel.contentDisplayMode.value != ContentDisplayMode.TXT) {
+                            viewModel.setContentDisplayMode(ContentDisplayMode.TXT)
                         }
-                    } else {
-                        onNavigateBack()
-                    }
-                },
-            ) {
+                        findQuery = next
+                        val nextStarts = if (next.isEmpty()) emptyList() else findMatchStarts(viewModel.draftContent.value, next)
+                        findMatchIndex = if (nextStarts.isEmpty()) -1 else 0
+                        if (nextStarts.isNotEmpty()) findNavToken++
+                    },
+                    onReplacementChange = { replaceText = it },
+                    onPrevious = {
+                        if (findStarts.isNotEmpty()) {
+                            findMatchIndex = if (effectiveFindIndex <= 0) {
+                                findStarts.lastIndex
+                            } else {
+                                effectiveFindIndex - 1
+                            }
+                            findNavToken++
+                        }
+                    },
+                    onNext = {
+                        if (findStarts.isNotEmpty()) {
+                            findMatchIndex = (effectiveFindIndex + 1) % findStarts.size
+                            findNavToken++
+                        }
+                    },
+                    onReplaceCurrent = {
+                        val start = findStarts.getOrNull(effectiveFindIndex)
+                        if (start != null) {
+                            val result = viewModel.replaceOccurrenceInBody(start, findQuery, replaceText)
+                            if (result != null) {
+                                findMatchIndex = result.nextActiveIndex
+                                findNavToken++
+                            }
+                        }
+                    },
+                    onReplaceAll = {
+                        val count = viewModel.replaceAllInBody(findQuery, replaceText)
+                        if (count > 0) {
+                            val remaining = findMatchStarts(viewModel.draftContent.value, findQuery)
+                            findMatchIndex = if (remaining.isEmpty()) -1 else 0
+                            findNavToken++
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    context.getString(R.string.snackbar_replaced_count, count),
+                                )
+                            }
+                        }
+                    },
+                    onClose = ::exitFind,
+                )
+            }
+        } else {
+            null
+        },
+        navigationIcon = {
+            IconButton(onClick = ::exitNote) {
                 Icon(
                     imageVector = Icons.Filled.ArrowBack,
                     contentDescription = stringResource(R.string.cd_back),
@@ -623,6 +739,30 @@ fun DetailScreen(
                     )
                     if (NoteKind.fromStored(nwt?.note?.kind) == NoteKind.TEXT) {
                         DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_find_in_note)) },
+                            onClick = {
+                                overflowOpen = false
+                                viewModel.currentBodyText()
+                                findQuery = ""
+                                replaceText = ""
+                                findMatchIndex = -1
+                                isReplacing = false
+                                isFinding = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_replace_in_note)) },
+                            onClick = {
+                                overflowOpen = false
+                                viewModel.currentBodyText()
+                                findQuery = ""
+                                replaceText = ""
+                                findMatchIndex = -1
+                                isReplacing = true
+                                isFinding = true
+                            },
+                        )
+                        DropdownMenuItem(
                             text = { Text(stringResource(R.string.action_note_properties)) },
                             onClick = {
                                 overflowOpen = false
@@ -660,6 +800,7 @@ fun DetailScreen(
             note = note,
             tags = nwt?.tags.orEmpty(),
             isEditing = isEditing,
+            findState = findState,
             onEditReminder = { showReminderDialog = true },
             modifier = Modifier
                 .fillMaxSize()
@@ -683,6 +824,7 @@ private fun DetailNoteBody(
     note: NoteEntity,
     tags: List<TagEntity>,
     isEditing: Boolean,
+    findState: InNoteFindState,
     onEditReminder: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -779,9 +921,18 @@ private fun DetailNoteBody(
                             viewModel = viewModel,
                             scrollState = scrollState,
                             scrollContent = { contentCoords },
+                            viewportCoords = { viewportCoords },
+                            scrollMarginPx = scrollMarginPx,
+                            findState = findState,
                         )
                     } else {
-                        ReadOnlyNoteBody(viewModel)
+                        ReadOnlyNoteBody(
+                            viewModel = viewModel,
+                            scrollState = scrollState,
+                            viewportCoords = { viewportCoords },
+                            scrollMarginPx = scrollMarginPx,
+                            findState = findState,
+                        )
                     }
                 }
             }
@@ -904,13 +1055,22 @@ private fun DraftContentEditor(
     viewModel: DetailViewModel,
     scrollState: ScrollState,
     scrollContent: () -> LayoutCoordinates?,
+    viewportCoords: () -> LayoutCoordinates?,
+    scrollMarginPx: Float,
+    findState: InNoteFindState,
 ) {
     // Ojo: aquí NO se colecta draftContent. Si se leyera en composición, cada
     // pulsación recompondría el editor completo (y su toolbar).
     val contentMode by viewModel.contentDisplayMode.collectAsStateWithLifecycle()
 
     when (contentMode) {
-        ContentDisplayMode.TXT -> PlainTextDraftEditor(viewModel)
+        ContentDisplayMode.TXT -> PlainTextDraftEditor(
+            viewModel = viewModel,
+            scrollState = scrollState,
+            viewportCoords = viewportCoords,
+            scrollMarginPx = scrollMarginPx,
+            findState = findState,
+        )
         ContentDisplayMode.MD -> RichMarkdownDraftEditor(
             viewModel = viewModel,
             scrollState = scrollState,
@@ -920,7 +1080,13 @@ private fun DraftContentEditor(
 }
 
 @Composable
-private fun PlainTextDraftEditor(viewModel: DetailViewModel) {
+private fun PlainTextDraftEditor(
+    viewModel: DetailViewModel,
+    scrollState: ScrollState,
+    viewportCoords: () -> LayoutCoordinates?,
+    scrollMarginPx: Float,
+    findState: InNoteFindState,
+) {
     // userEdited se activa también al recibir el foco: desde ese momento la
     // selección es del usuario y ninguna recarga vuelve a llevarla al inicio.
     var userEdited by remember { mutableStateOf(false) }
@@ -928,10 +1094,12 @@ private fun PlainTextDraftEditor(viewModel: DetailViewModel) {
         mutableStateOf(TextFieldValue(viewModel.draftContent.value, TextRange.Zero))
     }
     val focusRequester = remember { FocusRequester() }
+    var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var textCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     // Al abrir la edición el cursor se coloca en el primer carácter del cuerpo.
     LaunchedEffect(Unit) {
-        if (localField.text.isBlank()) return@LaunchedEffect
+        if (findState.active || localField.text.isBlank()) return@LaunchedEffect
         // En la primera composición el nodo puede no estar colocado todavía.
         if (runCatching { focusRequester.requestFocus() }.isFailure) {
             withFrameNanos { }
@@ -944,6 +1112,42 @@ private fun PlainTextDraftEditor(viewModel: DetailViewModel) {
             if (userEdited || remote == localField.text) return@collect
             localField = TextFieldValue(remote, TextRange.Zero)
         }
+    }
+
+    val currentFindState by rememberUpdatedState(findState)
+
+    LaunchedEffect(viewModel) {
+        viewModel.forcedBodyContent.collect { remote ->
+            userEdited = true
+            val selection = currentFindState.activeRange
+                ?.takeIf { it.min in 0..remote.length && it.max in 0..remote.length }
+                ?: TextRange.Zero
+            localField = TextFieldValue(remote, selection)
+        }
+    }
+
+    LaunchedEffect(findState.navToken, findState.activeRange) {
+        val range = findState.activeRange ?: return@LaunchedEffect
+        if (range.min in 0..localField.text.length && range.max in 0..localField.text.length) {
+            localField = localField.copy(selection = range)
+        }
+    }
+
+    var lastScrolledToken by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(findState.navToken, findState.activeRange, textLayout, textCoords) {
+        val range = findState.activeRange ?: return@LaunchedEffect
+        val layout = textLayout ?: return@LaunchedEffect
+        if (findState.navToken == lastScrolledToken) return@LaunchedEffect
+        if (range.max > layout.layoutInput.text.length) return@LaunchedEffect
+        scrollToTextOffset(
+            offset = range.start,
+            layout = layout,
+            textCoords = textCoords,
+            viewportCoords = viewportCoords(),
+            scrollState = scrollState,
+            marginPx = scrollMarginPx,
+        )
+        lastScrolledToken = findState.navToken
     }
 
     // El campo pinta en local. El borrador del ViewModel se actualiza al dejar
@@ -962,6 +1166,14 @@ private fun PlainTextDraftEditor(viewModel: DetailViewModel) {
         }
     }
 
+    val visualTransformation = remember(findState.active, findState.query, findState.activeIndex) {
+        if (findState.active && findState.query.isNotEmpty()) {
+            FindHighlightTransformation(findState.query, findState.activeIndex)
+        } else {
+            VisualTransformation.None
+        }
+    }
+
     Text(
         text = stringResource(R.string.field_body),
         style = MaterialTheme.typography.labelMedium,
@@ -977,10 +1189,13 @@ private fun PlainTextDraftEditor(viewModel: DetailViewModel) {
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 160.dp)
+            .onPlaced { textCoords = it }
             .focusRequester(focusRequester)
             .onFocusChanged { if (it.isFocused) userEdited = true },
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = NegroTexto),
         cursorBrush = SolidColor(NegroTexto),
+        visualTransformation = visualTransformation,
+        onTextLayout = { textLayout = it },
     )
 }
 
@@ -1028,7 +1243,13 @@ private fun ExportPackagingDialog(
 }
 
 @Composable
-private fun ReadOnlyNoteBody(viewModel: DetailViewModel) {
+private fun ReadOnlyNoteBody(
+    viewModel: DetailViewModel,
+    scrollState: ScrollState,
+    viewportCoords: () -> LayoutCoordinates?,
+    scrollMarginPx: Float,
+    findState: InNoteFindState,
+) {
     val draftTitle by viewModel.draftTitle.collectAsStateWithLifecycle()
     val draftContent by viewModel.draftContent.collectAsStateWithLifecycle()
     val contentMode by viewModel.contentDisplayMode.collectAsStateWithLifecycle()
@@ -1039,18 +1260,55 @@ private fun ReadOnlyNoteBody(viewModel: DetailViewModel) {
         style = MaterialTheme.typography.titleLarge,
     )
     Spacer(Modifier.height(8.dp))
-    when (contentMode) {
-        ContentDisplayMode.TXT -> {
-            Text(
-                text = draftContent.ifBlank { stringResource(R.string.empty_body_hint) },
-                style = MaterialTheme.typography.bodyLarge,
+    if (findState.active && findState.query.isNotEmpty() && draftContent.isNotBlank()) {
+        var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+        var textCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        val highlighted = remember(draftContent, findState.matchStarts, findState.query.length, findState.activeIndex) {
+            buildFindHighlightedString(
+                text = draftContent,
+                matchStarts = findState.matchStarts,
+                queryLength = findState.query.length,
+                activeIndex = findState.activeIndex,
             )
         }
-        ContentDisplayMode.MD -> {
-            ReadOnlyRichMarkdownBody(
-                markdown = draftContent,
-                onNoteLink = followLink,
+        var lastScrolledToken by remember { mutableIntStateOf(-1) }
+        LaunchedEffect(findState.navToken, findState.activeRange, textLayout, textCoords) {
+            val range = findState.activeRange ?: return@LaunchedEffect
+            val layout = textLayout ?: return@LaunchedEffect
+            if (findState.navToken == lastScrolledToken) return@LaunchedEffect
+            if (range.max > layout.layoutInput.text.length) return@LaunchedEffect
+            scrollToTextOffset(
+                offset = range.start,
+                layout = layout,
+                textCoords = textCoords,
+                viewportCoords = viewportCoords(),
+                scrollState = scrollState,
+                marginPx = scrollMarginPx,
             )
+            lastScrolledToken = findState.navToken
+        }
+        Text(
+            text = highlighted,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier
+                .fillMaxWidth()
+                .onPlaced { textCoords = it },
+            onTextLayout = { textLayout = it },
+        )
+    } else {
+        when (contentMode) {
+            ContentDisplayMode.TXT -> {
+                Text(
+                    text = draftContent.ifBlank { stringResource(R.string.empty_body_hint) },
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            }
+            ContentDisplayMode.MD -> {
+                ReadOnlyRichMarkdownBody(
+                    markdown = draftContent,
+                    onNoteLink = followLink,
+                )
+            }
         }
     }
 }
@@ -1467,6 +1725,311 @@ private fun ManageTagCheckRow(
         }
     }
     HorizontalDivider()
+}
+
+private val FindMatchBackground = Color(0xFFFFF59D)
+private val FindActiveMatchBackground = Color(0xFFFFB74D)
+
+private data class InNoteFindState(
+    val active: Boolean = false,
+    val query: String = "",
+    val matchStarts: List<Int> = emptyList(),
+    val activeIndex: Int = -1,
+    val navToken: Int = 0,
+) {
+    val activeRange: TextRange?
+        get() {
+            if (!active || query.isEmpty() || activeIndex !in matchStarts.indices) return null
+            val start = matchStarts[activeIndex]
+            return TextRange(start, start + query.length)
+        }
+}
+
+private data class FindHighlightTransformation(
+    val query: String,
+    val activeIndex: Int,
+) : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        if (query.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
+        val starts = findMatchStarts(text.text, query)
+        if (starts.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
+        val highlighted = buildFindHighlightedString(
+            text = text.text,
+            matchStarts = starts,
+            queryLength = query.length,
+            activeIndex = activeIndex.coerceIn(0, starts.lastIndex),
+        )
+        return TransformedText(highlighted, OffsetMapping.Identity)
+    }
+}
+
+private fun buildFindHighlightedString(
+    text: String,
+    matchStarts: List<Int>,
+    queryLength: Int,
+    activeIndex: Int,
+): AnnotatedString {
+    if (queryLength <= 0 || matchStarts.isEmpty()) return AnnotatedString(text)
+    return buildAnnotatedString {
+        append(text)
+        matchStarts.forEachIndexed { index, start ->
+            val end = (start + queryLength).coerceAtMost(text.length)
+            if (start in 0 until end) {
+                addStyle(
+                    style = SpanStyle(
+                        background = if (index == activeIndex) {
+                            FindActiveMatchBackground
+                        } else {
+                            FindMatchBackground
+                        },
+                    ),
+                    start = start,
+                    end = end,
+                )
+            }
+        }
+    }
+}
+
+private suspend fun scrollToTextOffset(
+    offset: Int,
+    layout: TextLayoutResult,
+    textCoords: LayoutCoordinates?,
+    viewportCoords: LayoutCoordinates?,
+    scrollState: ScrollState,
+    marginPx: Float,
+) {
+    val text = textCoords?.takeIf { it.isAttached } ?: return
+    val viewport = viewportCoords?.takeIf { it.isAttached } ?: return
+    val textLength = layout.layoutInput.text.length
+    if (textLength == 0) return
+    val safeOffset = offset.coerceIn(0, textLength - 1)
+    val box = layout.getBoundingBox(safeOffset)
+    val visible = viewport.boundsInWindow()
+    if (visible.height <= 0f) return
+    val matchTop = text.localToWindow(Offset(0f, box.top)).y
+    val matchBottom = text.localToWindow(Offset(0f, box.bottom)).y
+    if (matchTop >= visible.top + marginPx && matchBottom <= visible.bottom - marginPx) return
+    val desiredTop = visible.top + visible.height * 0.25f
+    val delta = matchTop - desiredTop
+    val target = (scrollState.value + delta).roundToInt().coerceIn(0, scrollState.maxValue)
+    scrollState.animateScrollTo(target)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FindTopBar(
+    query: String,
+    replacement: String,
+    showReplace: Boolean,
+    matchCount: Int,
+    activeIndex: Int,
+    onQueryChange: (String) -> Unit,
+    onReplacementChange: (String) -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onReplaceCurrent: () -> Unit,
+    onReplaceAll: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val queryFocusRequester = remember { FocusRequester() }
+    val replaceFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        if (runCatching { queryFocusRequester.requestFocus() }.isFailure) {
+            withFrameNanos { }
+            runCatching { queryFocusRequester.requestFocus() }
+        }
+    }
+
+    Surface(
+        color = Celeste,
+        contentColor = NegroTexto,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .windowInsetsPadding(TopAppBarDefaults.windowInsets)
+                .fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (showReplace) 56.dp else 64.dp)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(
+                        imageVector = Icons.Filled.ArrowBack,
+                        contentDescription = stringResource(
+                            if (showReplace) R.string.cd_close_replace else R.string.cd_close_find,
+                        ),
+                        tint = NegroTexto,
+                    )
+                }
+                TopBarSearchInput(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    placeholder = stringResource(
+                        if (showReplace) R.string.field_replace_target else R.string.field_find,
+                    ),
+                    clearContentDescription = stringResource(R.string.cd_clear_find),
+                    focusRequester = queryFocusRequester,
+                    imeAction = if (showReplace) ImeAction.Next else ImeAction.Search,
+                    onImeAction = {
+                        if (showReplace) {
+                            runCatching { replaceFocusRequester.requestFocus() }
+                        } else if (matchCount > 0) {
+                            onNext()
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp),
+                )
+            }
+            if (showReplace) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 52.dp, end = 16.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TopBarSearchInput(
+                        value = replacement,
+                        onValueChange = onReplacementChange,
+                        placeholder = stringResource(R.string.field_replace_with),
+                        clearContentDescription = stringResource(R.string.cd_clear_replace),
+                        focusRequester = replaceFocusRequester,
+                        imeAction = ImeAction.Done,
+                        onImeAction = {},
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 8.dp, bottom = if (showReplace) 0.dp else 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = when {
+                        query.isEmpty() -> ""
+                        matchCount == 0 -> stringResource(R.string.find_no_matches)
+                        activeIndex in 0 until matchCount -> stringResource(
+                            R.string.find_match_position,
+                            activeIndex + 1,
+                            matchCount,
+                        )
+                        else -> stringResource(R.string.find_matches_count, matchCount)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NegroTexto.copy(alpha = 0.8f),
+                    modifier = Modifier.weight(1f),
+                )
+                TopBarTextButton(
+                    label = stringResource(R.string.action_find_previous),
+                    onClick = onPrevious,
+                    enabled = matchCount > 0,
+                )
+                TopBarTextButton(
+                    label = stringResource(R.string.action_find_next),
+                    onClick = onNext,
+                    enabled = matchCount > 0,
+                )
+            }
+            if (showReplace) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 8.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TopBarTextButton(
+                        label = stringResource(R.string.action_replace_current),
+                        onClick = onReplaceCurrent,
+                        enabled = matchCount > 0,
+                    )
+                    TopBarTextButton(
+                        label = stringResource(R.string.action_replace_all),
+                        onClick = onReplaceAll,
+                        enabled = matchCount > 0,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopBarSearchInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    clearContentDescription: String,
+    focusRequester: FocusRequester,
+    imeAction: ImeAction,
+    onImeAction: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .height(40.dp)
+            .background(Color.White.copy(alpha = 0.85f), RoundedCornerShape(20.dp))
+            .padding(start = 14.dp, end = if (value.isNotEmpty()) 4.dp else 14.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = NegroTexto.copy(alpha = 0.5f),
+                        maxLines = 1,
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester),
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = NegroTexto),
+                    cursorBrush = SolidColor(NegroTexto),
+                    keyboardOptions = KeyboardOptions(imeAction = imeAction),
+                    keyboardActions = KeyboardActions(
+                        onSearch = { onImeAction() },
+                        onNext = { onImeAction() },
+                        onDone = { onImeAction() },
+                    ),
+                )
+            }
+            if (value.isNotEmpty()) {
+                IconButton(
+                    onClick = { onValueChange("") },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = clearContentDescription,
+                        tint = NegroTexto.copy(alpha = 0.65f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

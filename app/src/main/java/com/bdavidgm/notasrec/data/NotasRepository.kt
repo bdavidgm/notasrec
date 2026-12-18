@@ -217,6 +217,19 @@ class NotasRepository(
         dao.deleteNoteById(noteId)
     }
 
+    /** Borra la nota si quedó sin título, contenido, audios, fotos, etiquetas, recordatorio ni hijas. */
+    suspend fun deleteNoteIfEmpty(noteId: Long): Boolean {
+        val note = dao.getNote(noteId) ?: return false
+        if (note.title.isNotBlank() || note.content.isNotBlank()) return false
+        if (note.reminderAtMillis != null) return false
+        if (dao.getAudiosForNoteExport(noteId).isNotEmpty()) return false
+        if (dao.getImagesForNoteExport(noteId).isNotEmpty()) return false
+        if (dao.countTagsForNote(noteId) > 0) return false
+        if (dao.getChildNoteIds(noteId).isNotEmpty()) return false
+        deleteNote(noteId)
+        return true
+    }
+
     suspend fun addTagToNote(noteId: Long, rawName: String) {
         val name = rawName.trim()
         if (name.isEmpty()) return

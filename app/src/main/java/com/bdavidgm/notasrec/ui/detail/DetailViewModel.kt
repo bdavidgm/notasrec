@@ -16,11 +16,17 @@ import com.bdavidgm.notasrec.ui.util.ensurePureMarkdown
 import com.bdavidgm.notasrec.ui.util.hasExportablePhotos
 import com.bdavidgm.notasrec.ui.util.suggestedNoteExportFileName
 import com.bdavidgm.notasrec.ui.util.suggestedNotePhotosFolderName
+import com.bdavidgm.notasrec.ui.util.ReplaceRangeResult
+import com.bdavidgm.notasrec.ui.util.countOccurrences
+import com.bdavidgm.notasrec.ui.util.replaceOccurrenceAt
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.filterNotNull
@@ -31,7 +37,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
 import com.bdavidgm.notasrec.data.NoteLinkCandidate
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 
 /** Carpeta de fotos dentro del ZIP de una nota. */
 private const val ZIP_PHOTOS_FOLDER = "imagenes"
@@ -99,6 +104,8 @@ class DetailViewModel(
     val allTags = repository.observeAllTags()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    private var draftLoaded = false
+
     init {
         viewModelScope.launch {
             val first = repository.observeNoteWithTags(noteId).filterNotNull().first()
@@ -107,6 +114,7 @@ class DetailViewModel(
             }
             _draftTitle.value = first.note.title
             _draftContent.value = first.note.content
+            draftLoaded = true
         }
     }
 
@@ -135,15 +143,18 @@ class DetailViewModel(
         }
     }
 
-    suspend fun saveDraftIfEditing() {
-        if (!_isEditing.value) return
-        syncDraftContentFromEditor()
-        repository.persistDraftIfChanged(
-            noteId = noteId,
-            title = _draftTitle.value,
-            content = _draftContent.value,
-        )
-        _isEditing.value = false
+    /** Guarda el borrador si estaba editando y descarta la nota si quedó vacía. */
+    suspend fun finishAndExit() {
+        if (draftLoaded && _isEditing.value) {
+            syncDraftContentFromEditor()
+            repository.persistDraftIfChanged(
+                noteId = noteId,
+                title = _draftTitle.value,
+                content = _draftContent.value,
+            )
+            _isEditing.value = false
+        }
+        repository.deleteNoteIfEmpty(noteId)
     }
 
     fun updateDraftTitle(v: String) {
@@ -166,6 +177,14 @@ class DetailViewModel(
         }
     }
 
+    /**
+     * Reescribe el cuerpo desde fuera del editor (buscar/reemplazar). Los editores
+     * lo aplican aunque el usuario ya haya escrito, porque draftContent solo lo
+     * ignoran tras la primera edición.
+     */
+    private val _forcedBodyContent = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val forcedBodyContent = _forcedBodyContent.asSharedFlow()
+
     /** Cuerpo listo para copiar: el checklist sale como lista, no como el formato interno. */
     fun currentSharingBody(): String {
         syncDraftContentFromEditor()
@@ -175,6 +194,56 @@ class DetailViewModel(
             checklistAsExportText(raw)
         } else {
             raw
+        }
+    }
+
+    fun currentBodyText(): String {
+        syncDraftContentFromEditor()
+        return _draftContent.value
+    }
+
+    /**
+     * Sustituye la aparición en `[start, start + find.length)`. En edición solo
+     * actualiza el borrador; fuera de edición también persiste al momento.
+     */
+    fun replaceOccurrenceInBody(
+        start: Int,
+        find: String,
+        replacement: String,
+    ): ReplaceRangeResult? {
+        if (find.isEmpty()) return null
+        syncDraftContentFromEditor()
+        val result = replaceOccurrenceAt(_draftContent.value, start, find, replacement) ?: return null
+        applyExternalBodyChange(result.text)
+        return result
+    }
+
+    /**
+     * Sustituye todas las apariciones literales. En edición solo actualiza el
+     * borrador; fuera de edición también persiste para que se vea al instante.
+     */
+    fun replaceAllInBody(find: String, replacement: String): Int {
+        if (find.isEmpty()) return 0
+        syncDraftContentFromEditor()
+        val current = _draftContent.value
+        val count = countOccurrences(current, find)
+        if (count == 0) return 0
+        applyExternalBodyChange(current.replace(find, replacement))
+        return count
+    }
+
+    private fun applyExternalBodyChange(next: String) {
+        _draftContent.value = next
+        if (_isEditing.value) {
+            _forcedBodyContent.tryEmit(next)
+        } else {
+            viewModelScope.launch {
+                repository.persistDraftIfChanged(
+                    noteId = noteId,
+                    title = _draftTitle.value,
+                    content = next,
+                )
+            }
         }
     }
 
