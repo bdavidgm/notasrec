@@ -7,6 +7,8 @@ import com.bdavidgm.notasrec.ui.util.checklistBlockMarkdown
 import com.bdavidgm.notasrec.ui.util.htmlBlocksAsPlainMarkdown
 import com.bdavidgm.notasrec.ui.util.joinHtmlNoteSegments
 import com.bdavidgm.notasrec.ui.util.splitHtmlNoteSegments
+import com.bdavidgm.notasrec.ui.util.videoBlockMarkdown
+import com.bdavidgm.notasrec.ui.util.videoFileNamesIn
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,6 +39,23 @@ class HtmlNoteBlocksTest {
         )
         assertEquals(body, joinHtmlNoteSegments(segments))
         assertEquals(listOf("pista.m4a"), audioFileNamesIn(body))
+    }
+
+    @Test
+    fun videoBlocksSplitAndJoinBack() {
+        val body = "Antes\n\n" + videoBlockMarkdown("clip.mp4") + "\n\nDespués"
+        val segments = splitHtmlNoteSegments(body)
+        assertEquals(
+            listOf(
+                HtmlNoteSegment.Markdown("Antes"),
+                HtmlNoteSegment.Video("clip.mp4"),
+                HtmlNoteSegment.Markdown("Después"),
+            ),
+            segments,
+        )
+        assertEquals(body, joinHtmlNoteSegments(segments))
+        assertEquals(listOf("clip.mp4"), videoFileNamesIn(body))
+        assertTrue(audioFileNamesIn(body).isEmpty())
     }
 
     @Test

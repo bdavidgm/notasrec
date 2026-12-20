@@ -2,6 +2,7 @@ package com.bdavidgm.notasrec
 
 import com.bdavidgm.notasrec.ui.util.countOccurrences
 import com.bdavidgm.notasrec.ui.util.findMatchStarts
+import com.bdavidgm.notasrec.ui.util.replaceAllOccurrences
 import com.bdavidgm.notasrec.ui.util.replaceOccurrenceAt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -41,6 +42,26 @@ class TextFindReplaceTest {
         assertEquals("hola! mundo hola", r.text)
         assertEquals(listOf(0, 12), r.nextMatchStarts)
         assertEquals(1, r.nextActiveIndex)
+    }
+
+    @Test
+    fun matchCaseCanIgnoreCapitalization() {
+        assertEquals(listOf(0), findMatchStarts("Hola hola", "hola"))
+        assertEquals(listOf(0, 5), findMatchStarts("Hola hola", "hola", matchCase = false))
+        assertEquals(2, countOccurrences("Aa aA aa", "aa", matchCase = false))
+
+        val replaced = replaceOccurrenceAt("Hola hola", 0, "hola", "adiós", matchCase = false)!!
+        assertEquals("adiós hola", replaced.text)
+        assertEquals(listOf(6), replaced.nextMatchStarts)
+
+        assertEquals(
+            "x x",
+            replaceAllOccurrences("Hola hola", "hola", "x", matchCase = false),
+        )
+        assertEquals(
+            "Hola x",
+            replaceAllOccurrences("Hola hola", "hola", "x", matchCase = true),
+        )
     }
 
     @Test

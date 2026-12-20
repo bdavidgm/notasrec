@@ -1,8 +1,8 @@
 package com.bdavidgm.notasrec.ui.util
 
 /**
- * Las notas HTML guardan checklists y audios dentro del Markdown, en el sitio
- * donde se insertaron, como bloques de código con etiqueta:
+ * Las notas HTML guardan checklists, audios y vídeos dentro del Markdown, en el
+ * sitio donde se insertaron, como bloques de código con etiqueta:
  *
  * ```checklist
  * [ ] pan
@@ -13,22 +13,31 @@ package com.bdavidgm.notasrec.ui.util
  * 3f2c….m4a
  * ```
  *
- * El audio se nombra solo por el fichero dentro de `note_audio/<id>/`, así el
- * texto no depende del id de la nota (cambia al restaurar una copia).
+ * ```video
+ * 9a1b….mp4
+ * ```
+ *
+ * Audio y vídeo se nombran solo por el fichero dentro de `note_audio/<id>/` o
+ * `note_video/<id>/`, así el texto no depende del id de la nota (cambia al
+ * restaurar una copia).
  */
 sealed interface HtmlNoteSegment {
     data class Markdown(val text: String) : HtmlNoteSegment
     data class Checklist(val content: String) : HtmlNoteSegment
     data class Audio(val fileName: String) : HtmlNoteSegment
+    data class Video(val fileName: String) : HtmlNoteSegment
 }
 
 private const val FENCE = "```"
 const val CHECKLIST_BLOCK_TAG = "checklist"
 const val AUDIO_BLOCK_TAG = "audio"
+const val VIDEO_BLOCK_TAG = "video"
 
 fun checklistBlockMarkdown(content: String): String = "$FENCE$CHECKLIST_BLOCK_TAG\n$content\n$FENCE"
 
 fun audioBlockMarkdown(fileName: String): String = "$FENCE$AUDIO_BLOCK_TAG\n$fileName\n$FENCE"
+
+fun videoBlockMarkdown(fileName: String): String = "$FENCE$VIDEO_BLOCK_TAG\n$fileName\n$FENCE"
 
 private fun blockTagOf(line: String): String? {
     val trimmed = line.trim()
@@ -36,6 +45,7 @@ private fun blockTagOf(line: String): String? {
     return when (trimmed.removePrefix(FENCE).trim().lowercase()) {
         CHECKLIST_BLOCK_TAG -> CHECKLIST_BLOCK_TAG
         AUDIO_BLOCK_TAG -> AUDIO_BLOCK_TAG
+        VIDEO_BLOCK_TAG -> VIDEO_BLOCK_TAG
         else -> null
     }
 }
@@ -65,9 +75,11 @@ fun splitHtmlNoteSegments(markdown: String): List<HtmlNoteSegment> {
         }
         flushProse()
         val body = lines.subList(i + 1, close)
+        val fileName = body.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
         out += when (tag) {
             CHECKLIST_BLOCK_TAG -> HtmlNoteSegment.Checklist(body.joinToString("\n"))
-            else -> HtmlNoteSegment.Audio(body.firstOrNull { it.isNotBlank() }?.trim().orEmpty())
+            VIDEO_BLOCK_TAG -> HtmlNoteSegment.Video(fileName)
+            else -> HtmlNoteSegment.Audio(fileName)
         }
         i = close + 1
     }
@@ -81,6 +93,7 @@ fun joinHtmlNoteSegments(segments: List<HtmlNoteSegment>): String =
             is HtmlNoteSegment.Markdown -> segment.text
             is HtmlNoteSegment.Checklist -> checklistBlockMarkdown(segment.content)
             is HtmlNoteSegment.Audio -> audioBlockMarkdown(segment.fileName)
+            is HtmlNoteSegment.Video -> videoBlockMarkdown(segment.fileName)
         }
     }
 
@@ -91,9 +104,16 @@ fun audioFileNamesIn(markdown: String): List<String> =
         .map { it.fileName }
         .filter { it.isNotEmpty() }
 
+/** Ficheros de vídeo citados en el cuerpo, en orden de aparición. */
+fun videoFileNamesIn(markdown: String): List<String> =
+    splitHtmlNoteSegments(markdown)
+        .filterIsInstance<HtmlNoteSegment.Video>()
+        .map { it.fileName }
+        .filter { it.isNotEmpty() }
+
 /**
  * Markdown corriente para PDF y para copiar: checklist como lista de tareas y
- * audio como una línea con su nombre.
+ * audio o vídeo como una línea con su nombre.
  */
 fun htmlBlocksAsPlainMarkdown(markdown: String, audioTitle: (String) -> String): String {
     val segments = splitHtmlNoteSegments(markdown)
@@ -103,6 +123,7 @@ fun htmlBlocksAsPlainMarkdown(markdown: String, audioTitle: (String) -> String):
             is HtmlNoteSegment.Markdown -> segment.text
             is HtmlNoteSegment.Checklist -> checklistAsExportText(segment.content).ifBlank { null }
             is HtmlNoteSegment.Audio -> "🔊 ${audioTitle(segment.fileName)}"
+            is HtmlNoteSegment.Video -> "🎬 ${segment.fileName}"
         }
     }.joinToString("\n\n")
 }

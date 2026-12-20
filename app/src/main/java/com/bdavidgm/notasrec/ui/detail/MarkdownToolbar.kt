@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.FormatStrikethrough
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NoteAlt
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -124,6 +125,7 @@ fun RichMarkdownFormatToolbar(
     modifier: Modifier = Modifier,
     onInsertChecklist: (() -> Unit)? = null,
     onInsertAudio: (() -> Unit)? = null,
+    onInsertVideo: (() -> Unit)? = null,
 ) {
     var showLinkDialog by remember { mutableStateOf(false) }
     var headingLevel by remember { mutableIntStateOf(0) }
@@ -233,6 +235,13 @@ fun RichMarkdownFormatToolbar(
                     imageVector = Icons.Filled.Mic,
                     contentDescription = stringResource(R.string.cd_insert_audio),
                     onClick = onInsertAudio,
+                )
+            }
+            if (onInsertVideo != null) {
+                FormatIconButton(
+                    imageVector = Icons.Filled.Videocam,
+                    contentDescription = stringResource(R.string.cd_insert_video),
+                    onClick = onInsertVideo,
                 )
             }
         }

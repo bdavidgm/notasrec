@@ -140,6 +140,7 @@
     <string name="cd_clear_find">Limpiar búsqueda</string>
     <string name="cd_clear_replace">Limpiar texto de reemplazo</string>
     <string name="field_find">Buscar</string>
+    <string name="find_match_case">Match case</string>
     <string name="field_replace_target">Texto a reemplazar</string>
     <string name="field_replace_with">Reemplazar con</string>
     <string name="find_matches_count">%1$d coincidencias</string>
@@ -211,6 +212,18 @@
     <string name="cd_close_web_page_fullscreen">Cerrar pantalla completa</string>
     <string name="action_export_html">Como .html</string>
     <string name="cd_clear_tag_filter">Quitar filtro de etiquetas</string>
+    <string name="cd_insert_video">Insertar vídeo</string>
+    <string name="dialog_insert_video_title">Insertar vídeo</string>
+    <string name="dialog_insert_video_message">Graba un vídeo con la cámara o elige uno que ya esté en el dispositivo.</string>
+    <string name="video_record">Grabar con la cámara</string>
+    <string name="video_pick">Elegir vídeo</string>
+    <string name="video_copying">Copiando el vídeo…</string>
+    <string name="snackbar_video_import_error">No se pudo añadir el vídeo.</string>
+    <string name="snackbar_video_camera_missing">No hay ninguna app de cámara para grabar vídeo.</string>
+    <string name="html_block_video">Vídeo</string>
+    <string name="html_block_video_missing">Vídeo no disponible</string>
+    <string name="cd_play_video">Reproducir vídeo</string>
+    <string name="cd_remove_video">Quitar vídeo</string>
     <string name="web_resources_missing_message">A la página le faltan sus estilos e imágenes (%1$s). Android solo dio acceso al archivo HTML. Elige la carpeta %1$s que está junto a la página, o la carpeta que contiene ambas, para copiarla a la nota.</string>
     <string name="action_choose_web_resources">Elegir carpeta</string>
     <string name="snackbar_web_resources_not_found">No se encontraron los archivos que faltan en esa carpeta.</string>

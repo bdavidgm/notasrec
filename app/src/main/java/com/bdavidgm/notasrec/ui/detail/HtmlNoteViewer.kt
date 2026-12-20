@@ -158,9 +158,11 @@ internal fun noteAssetUrl(filesDir: File, noteId: Long, url: String): String {
     if (!path.startsWith("/")) return url
     val imagesDir = File(filesDir, "note_images/$noteId").absolutePath + "/"
     val audioDir = File(filesDir, "note_audio/$noteId").absolutePath + "/"
+    val videoDir = File(filesDir, "note_video/$noteId").absolutePath + "/"
     return when {
         path.startsWith(imagesDir) -> "$ASSET_ORIGIN/images/" + encodePath(path.removePrefix(imagesDir))
         path.startsWith(audioDir) -> "$ASSET_ORIGIN/audio/" + encodePath(path.removePrefix(audioDir))
+        path.startsWith(videoDir) -> "$ASSET_ORIGIN/video/" + encodePath(path.removePrefix(videoDir))
         else -> url
     }
 }
@@ -194,6 +196,10 @@ private fun buildAssetLoader(context: Context, noteId: Long): WebViewAssetLoader
         .addPathHandler(
             "/audio/",
             WebViewAssetLoader.InternalStoragePathHandler(context, File(filesDir, "note_audio/$noteId")),
+        )
+        .addPathHandler(
+            "/video/",
+            WebViewAssetLoader.InternalStoragePathHandler(context, File(filesDir, "note_video/$noteId")),
         )
         .addPathHandler(
             "/web/",

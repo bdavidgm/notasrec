@@ -13,6 +13,7 @@ import com.bdavidgm.notasrec.ui.util.HtmlNoteAudio
 import com.bdavidgm.notasrec.ui.util.NoteExportFormat
 import com.bdavidgm.notasrec.ui.util.NoteExportPhoto
 import com.bdavidgm.notasrec.ui.util.audioFileNamesIn
+import com.bdavidgm.notasrec.ui.util.videoFileNamesIn
 import com.bdavidgm.notasrec.ui.util.buildHtmlNoteDocument
 import com.bdavidgm.notasrec.ui.util.htmlBlocksAsPlainMarkdown
 import com.bdavidgm.notasrec.ui.util.relocateBodyPhotos
@@ -26,6 +27,7 @@ import com.bdavidgm.notasrec.ui.util.suggestedNoteExportFileName
 import com.bdavidgm.notasrec.ui.util.suggestedNotePhotosFolderName
 import com.bdavidgm.notasrec.ui.util.ReplaceRangeResult
 import com.bdavidgm.notasrec.ui.util.countOccurrences
+import com.bdavidgm.notasrec.ui.util.replaceAllOccurrences
 import com.bdavidgm.notasrec.ui.util.replaceOccurrenceAt
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -72,6 +74,7 @@ sealed interface NoteWebFeedback {
 data class WebPageState(val page: NoteWebPageEntity?)
 
 private const val ZIP_AUDIO_FOLDER = "audios"
+private const val ZIP_VIDEO_FOLDER = "videos"
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 class DetailViewModel(
@@ -284,10 +287,11 @@ class DetailViewModel(
         start: Int,
         find: String,
         replacement: String,
+        matchCase: Boolean,
     ): ReplaceRangeResult? {
         if (find.isEmpty()) return null
         syncDraftContentFromEditor()
-        val result = replaceOccurrenceAt(_draftContent.value, start, find, replacement) ?: return null
+        val result = replaceOccurrenceAt(_draftContent.value, start, find, replacement, matchCase) ?: return null
         applyExternalBodyChange(result.text)
         return result
     }
@@ -296,13 +300,13 @@ class DetailViewModel(
      * Sustituye todas las apariciones literales. En edición solo actualiza el
      * borrador; fuera de edición también persiste para que se vea al instante.
      */
-    fun replaceAllInBody(find: String, replacement: String): Int {
+    fun replaceAllInBody(find: String, replacement: String, matchCase: Boolean): Int {
         if (find.isEmpty()) return 0
         syncDraftContentFromEditor()
         val current = _draftContent.value
-        val count = countOccurrences(current, find)
+        val count = countOccurrences(current, find, matchCase)
         if (count == 0) return 0
-        applyExternalBodyChange(current.replace(find, replacement))
+        applyExternalBodyChange(replaceAllOccurrences(current, find, replacement, matchCase))
         return count
     }
 
@@ -418,6 +422,23 @@ class DetailViewModel(
     fun removeBodyAudio(fileName: String) {
         val track = audioTracks.value.firstOrNull { File(it.storedPath).name == fileName } ?: return
         deleteAudioTrack(track.id)
+    }
+
+    suspend fun newVideoRecordingFile(): File = repository.newVideoRecordingFile(noteId)
+
+    /** Vídeo elegido para incrustarlo en el cuerpo; devuelve el nombre del fichero. */
+    suspend fun addBodyVideoFromUri(uri: Uri): String? =
+        repository.addVideoFileFromUri(noteId, uri)?.name
+
+    suspend fun discardVideoFile(file: File) {
+        repository.discardVideoFile(file)
+    }
+
+    fun videoFile(fileName: String): File? = repository.noteVideoFile(noteId, fileName)
+
+    /** Vídeo quitado del cuerpo de una nota HTML: fuera del disco. */
+    fun removeBodyVideo(fileName: String) {
+        viewModelScope.launch { repository.deleteNoteVideo(noteId, fileName) }
     }
 
     fun renameAudioTrack(trackId: Long, displayName: String) {
@@ -573,6 +594,7 @@ class DetailViewModel(
         syncDraftContentFromEditor()
         return hasExportablePhotos(_draftContent.value) ||
             audioFileNamesIn(_draftContent.value).isNotEmpty() ||
+            videoFileNamesIn(_draftContent.value).isNotEmpty() ||
             repository.getWebPage(noteId) != null
     }
 
@@ -604,6 +626,7 @@ class DetailViewModel(
                     photosFolderName = ZIP_PHOTOS_FOLDER,
                     photos = packaged.photos,
                     audios = packaged.audios,
+                    videos = packaged.videos,
                 )
             }
         }
@@ -613,6 +636,7 @@ class DetailViewModel(
         val document: String,
         val photos: List<NoteExportPhoto>,
         val audios: List<NoteExportPhoto>,
+        val videos: List<NoteExportPhoto>,
     )
 
     private suspend fun buildHtmlExport(): HtmlExport {
@@ -629,6 +653,9 @@ class DetailViewModel(
         val cited = audioFileNamesIn(body.content).toSet()
         val audioFiles = repository.exportAudioFiles(noteId, includeChildren = false)
             .filter { it.source.name in cited }
+        val videoFiles = videoFileNamesIn(body.content).distinct().mapNotNull { fileName ->
+            repository.noteVideoFile(noteId, fileName)?.let { NoteExportPhoto(fileName = fileName, source = it) }
+        }
         val document = buildHtmlNoteDocument(
             title = _draftTitle.value,
             markdown = body.content,
@@ -640,8 +667,11 @@ class DetailViewModel(
                     title = track?.displayName ?: file.fileName,
                 )
             },
+            resolveVideo = { fileName ->
+                videoFiles.firstOrNull { it.fileName == fileName }?.let { "$ZIP_VIDEO_FOLDER/${it.fileName}" }
+            },
         )
-        return HtmlExport(document = document, photos = body.photos, audios = audioFiles)
+        return HtmlExport(document = document, photos = body.photos, audios = audioFiles, videos = videoFiles)
     }
 
     private suspend fun runExport(block: suspend () -> Unit) {

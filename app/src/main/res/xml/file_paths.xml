@@ -5,4 +5,8 @@
     <files-path
         name="note_images"
         path="note_images/" />
+    <!-- Vídeos de las notas HTML que graba la app de cámara. -->
+    <files-path
+        name="note_video"
+        path="note_video/" />
 </paths>

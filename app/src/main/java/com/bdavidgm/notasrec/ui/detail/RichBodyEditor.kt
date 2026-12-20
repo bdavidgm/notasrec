@@ -111,6 +111,7 @@ import com.bdavidgm.notasrec.ui.theme.NegroTexto
 import com.bdavidgm.notasrec.ui.util.HtmlNoteSegment
 import com.bdavidgm.notasrec.ui.util.NOTE_LINK_BOUNDARY
 import com.bdavidgm.notasrec.ui.util.audioBlockMarkdown
+import com.bdavidgm.notasrec.ui.util.videoBlockMarkdown
 import com.bdavidgm.notasrec.ui.util.checklistBlockMarkdown
 import com.bdavidgm.notasrec.ui.util.ensurePureMarkdown
 import com.bdavidgm.notasrec.ui.util.splitHtmlNoteSegments
@@ -162,6 +163,9 @@ private sealed interface BodyBlock {
 
     /** Solo en notas HTML: audio de la nota, por nombre de fichero. */
     data class Audio(override val id: Long, val fileName: String) : BodyBlock
+
+    /** Solo en notas HTML: vídeo de la nota, por nombre de fichero. */
+    data class Video(override val id: Long, val fileName: String) : BodyBlock
 }
 
 private const val FILE_SCHEME = "file://"
@@ -190,6 +194,7 @@ private fun parseBodyBlocks(markdown: String, newId: () -> Long, htmlBlocks: Boo
             is HtmlNoteSegment.Markdown -> blocks += parseProseBlocks(segment.text, newId)
             is HtmlNoteSegment.Checklist -> blocks += BodyBlock.Checklist(newId(), segment.content)
             is HtmlNoteSegment.Audio -> blocks += BodyBlock.Audio(newId(), segment.fileName)
+            is HtmlNoteSegment.Video -> blocks += BodyBlock.Video(newId(), segment.fileName)
         }
     }
     // Igual que con las fotos: siempre hay un tramo de texto antes y después.
@@ -762,7 +767,7 @@ private class BodyBlocksState(initialMarkdown: String, private val htmlBlocks: B
                     checklistById[block.id] = block.content
                     blocks.add(block)
                 }
-                is BodyBlock.Audio -> blocks.add(block)
+                is BodyBlock.Audio, is BodyBlock.Video -> blocks.add(block)
             }
         }
         if (blocks.isEmpty()) addText("")
@@ -832,8 +837,11 @@ private class BodyBlocksState(initialMarkdown: String, private val htmlBlocks: B
     fun insertAudio(focusedTextId: Long?, fileName: String): Long =
         insertBlock(focusedTextId, BodyBlock.Audio(id = newId(), fileName = fileName))
 
+    fun insertVideo(focusedTextId: Long?, fileName: String): Long =
+        insertBlock(focusedTextId, BodyBlock.Video(id = newId(), fileName = fileName))
+
     /**
-     * Inserta [inserted] (foto, checklist o audio) en el cursor del bloque
+     * Inserta [inserted] (foto, checklist, audio o vídeo) en el cursor del bloque
      * [focusedTextId] partiéndolo en dos. Devuelve el id del bloque de texto que
      * queda debajo, para darle el foco.
      */
@@ -902,6 +910,7 @@ private class BodyBlocksState(initialMarkdown: String, private val htmlBlocks: B
                 is BodyBlock.Photo -> parts += block.toMarkdown()
                 is BodyBlock.Checklist -> parts += checklistBlockMarkdown(checklistById[block.id] ?: block.content)
                 is BodyBlock.Audio -> parts += audioBlockMarkdown(block.fileName)
+                is BodyBlock.Video -> parts += videoBlockMarkdown(block.fileName)
             }
         }
         return parts.joinToString("\n\n")
@@ -975,6 +984,19 @@ internal fun RichMarkdownDraftEditor(
                 push()
             },
             onDismiss = { showAudioDialog = false },
+        )
+    }
+
+    var showVideoDialog by remember { mutableStateOf(false) }
+    if (showVideoDialog) {
+        InsertVideoDialog(
+            viewModel = viewModel,
+            onInserted = { fileName ->
+                showVideoDialog = false
+                pendingFocus = LineFocus(body.insertVideo(focusedTextId, fileName), 0)
+                push()
+            },
+            onDismiss = { showVideoDialog = false },
         )
     }
 
@@ -1098,6 +1120,11 @@ internal fun RichMarkdownDraftEditor(
         } else {
             null
         },
+        onInsertVideo = if (htmlBlocks) {
+            { showVideoDialog = true }
+        } else {
+            null
+        },
         modifier = Modifier
             .zIndex(1f)
             .onPlaced { coords ->
@@ -1206,6 +1233,15 @@ internal fun RichMarkdownDraftEditor(
                             body.remove(block.id)
                             push()
                             viewModel.removeBodyAudio(block.fileName)
+                        },
+                    )
+                    is BodyBlock.Video -> EmbeddedVideoBlock(
+                        viewModel = viewModel,
+                        fileName = block.fileName,
+                        onRemoveBlock = {
+                            body.remove(block.id)
+                            push()
+                            viewModel.removeBodyVideo(block.fileName)
                         },
                     )
                 }
@@ -1569,7 +1605,7 @@ internal fun ReadOnlyRichMarkdownBody(
                         is BodyBlock.Photo -> BodyPhotoBlock(photo = block, onRemove = null)
 
                         // La lectura con bloques HTML la hace el visor web.
-                        is BodyBlock.Checklist, is BodyBlock.Audio -> Unit
+                        is BodyBlock.Checklist, is BodyBlock.Audio, is BodyBlock.Video -> Unit
                     }
                 }
             }

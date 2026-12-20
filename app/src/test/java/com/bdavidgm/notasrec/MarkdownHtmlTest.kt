@@ -7,6 +7,7 @@ import com.bdavidgm.notasrec.ui.util.buildHtmlNoteDocument
 import com.bdavidgm.notasrec.ui.util.checklistBlockMarkdown
 import com.bdavidgm.notasrec.ui.util.encodeChecklist
 import com.bdavidgm.notasrec.ui.util.markdownToHtmlFragment
+import com.bdavidgm.notasrec.ui.util.videoBlockMarkdown
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -108,5 +109,17 @@ class MarkdownHtmlTest {
         )
         assertFalse(doc.contains("<audio"))
         assertTrue(doc.contains("Audio no disponible"))
+    }
+
+    @Test
+    fun videoBlockRendersPlayerOrUnavailable() {
+        val doc = buildHtmlNoteDocument(
+            title = "T",
+            markdown = videoBlockMarkdown("clip.mp4") + "\n\n" + videoBlockMarkdown("borrado.mp4"),
+            resolveAudio = { null },
+            resolveVideo = { name -> if (name == "clip.mp4") "videos/clip.mp4" else null },
+        )
+        assertTrue(doc.contains("<video controls playsinline preload=\"metadata\" src=\"videos/clip.mp4\">"))
+        assertTrue(doc.contains("Vídeo no disponible"))
     }
 }

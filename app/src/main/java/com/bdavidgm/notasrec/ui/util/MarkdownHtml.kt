@@ -69,12 +69,14 @@ fun escapeHtml(text: String): String =
  * Documento HTML completo de una nota HTML: el título y el cuerpo, con los
  * checklists y audios en el sitio donde se insertaron. Las casillas solo se
  * marcan en edición, así que aquí van deshabilitadas.
- * [resolveAudio] da el `src` y el nombre de cada fichero de audio del cuerpo.
+ * [resolveAudio] da el `src` y el nombre de cada fichero de audio del cuerpo;
+ * [resolveVideo], el `src` de cada vídeo.
  */
 fun buildHtmlNoteDocument(
     title: String,
     markdown: String,
     resolveAudio: (fileName: String) -> HtmlNoteAudio?,
+    resolveVideo: (fileName: String) -> String? = { null },
     includeTitle: Boolean = true,
     mapUrl: (String) -> String = { it },
 ): String {
@@ -98,6 +100,7 @@ fun buildHtmlNoteDocument(
                 is HtmlNoteSegment.Markdown -> append(markdownToHtmlFragment(segment.text, mapUrl))
                 is HtmlNoteSegment.Checklist -> appendChecklistHtml(segment.content)
                 is HtmlNoteSegment.Audio -> appendAudioHtml(resolveAudio(segment.fileName), mapUrl)
+                is HtmlNoteSegment.Video -> appendVideoHtml(resolveVideo(segment.fileName), mapUrl)
             }
         }
         appendLine("</div>")
@@ -132,6 +135,18 @@ private fun StringBuilder.appendAudioHtml(audio: HtmlNoteAudio?, mapUrl: (String
     appendLine("</figure>")
 }
 
+private fun StringBuilder.appendVideoHtml(src: String?, mapUrl: (String) -> String) {
+    if (src == null) {
+        appendLine("<p class=\"note-video-missing\">Vídeo no disponible</p>")
+        return
+    }
+    appendLine("<figure class=\"note-video\">")
+    appendLine(
+        "<video controls playsinline preload=\"metadata\" src=\"${escapeHtml(mapUrl(src))}\"></video>",
+    )
+    appendLine("</figure>")
+}
+
 /** Imita la vista Markdown de la app: citas con barra celeste y código con fondo azulado. */
 private val HTML_NOTE_CSS = """
     body { font-family: sans-serif; color: #000; background: #fff; margin: 12px; line-height: 1.45; word-wrap: break-word; }
@@ -153,4 +168,7 @@ private val HTML_NOTE_CSS = """
     .note-audio-missing { color: #777; font-style: italic; }
     figure.note-audio figcaption { font-size: 0.9em; margin-bottom: 4px; }
     figure.note-audio audio { width: 100%; }
+    figure.note-video { margin: 12px 0; }
+    figure.note-video video { width: 100%; max-height: 480px; border-radius: 8px; background: #000; }
+    .note-video-missing { color: #777; font-style: italic; }
 """.trimIndent()

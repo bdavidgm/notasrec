@@ -211,6 +211,7 @@ class NotasRepository(
             File(appContext.filesDir, "note_images/$noteId").deleteRecursively()
             audios.forEach { File(it.storedPath).delete() }
             File(appContext.filesDir, "note_audio/$noteId").deleteRecursively()
+            noteVideoDir(noteId).deleteRecursively()
             webPageRoot(noteId).deleteRecursively()
             existing?.reminderSoundUri?.let { uri ->
                 if (ReminderSounds.isAppFile(uri)) ReminderSounds.fileOf(uri).delete()
@@ -696,6 +697,61 @@ class NotasRepository(
         touchNote(track.noteId)
     }
 
+    /**
+     * Vídeos de las notas HTML: sin tabla propia, los cita el cuerpo por nombre
+     * de fichero dentro de esta carpeta.
+     */
+    fun noteVideoDir(noteId: Long): File = File(appContext.filesDir, "note_video/$noteId")
+
+    /** Fichero vacío donde la app de cámara grabará el vídeo. */
+    suspend fun newVideoRecordingFile(noteId: Long): File = withContext(Dispatchers.IO) {
+        File(noteVideoDir(noteId).apply { mkdirs() }, "${UUID.randomUUID()}.mp4")
+    }
+
+    /** Copia un vídeo elegido por el usuario a la carpeta de la nota. */
+    suspend fun addVideoFileFromUri(noteId: Long, uri: Uri): File? = withContext(Dispatchers.IO) {
+        val displayName = queryDisplayName(uri)?.trim().orEmpty()
+        val extension = videoExtension(displayName, resolverMime(uri))
+        val dest = File(noteVideoDir(noteId).apply { mkdirs() }, "${UUID.randomUUID()}.$extension")
+        val copied = runCatching {
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+                true
+            } ?: false
+        }.getOrDefault(false)
+        if (!copied || dest.length() == 0L) {
+            dest.delete()
+            return@withContext null
+        }
+        touchNote(noteId)
+        dest
+    }
+
+    /** Vídeo de la nota por su nombre, o null si no existe. */
+    fun noteVideoFile(noteId: Long, fileName: String): File? =
+        runCatching { resolveInside(noteVideoDir(noteId), fileName) }.getOrNull()?.takeIf { it.isFile }
+
+    suspend fun deleteNoteVideo(noteId: Long, fileName: String) {
+        withContext(Dispatchers.IO) { noteVideoFile(noteId, fileName)?.delete() }
+        touchNote(noteId)
+    }
+
+    suspend fun discardVideoFile(file: File) {
+        withContext(Dispatchers.IO) { file.delete() }
+    }
+
+    private fun videoExtension(displayName: String, mime: String?): String {
+        val fromName = displayName.substringAfterLast('.', "").lowercase()
+        if (fromName in VIDEO_EXTENSIONS) return fromName
+        return when (mime?.lowercase()) {
+            "video/webm" -> "webm"
+            "video/3gpp" -> "3gp"
+            "video/x-matroska" -> "mkv"
+            "video/quicktime" -> "mov"
+            else -> "mp4"
+        }
+    }
+
     /** Pistas de la nota y de sus hijas, con un nombre estable dentro del ZIP. */
     suspend fun exportAudioFiles(rootId: Long, includeChildren: Boolean = true): List<NoteExportPhoto> {
         val out = mutableListOf<NoteExportPhoto>()
@@ -950,6 +1006,7 @@ class NotasRepository(
         photos: List<NoteExportPhoto>,
         audios: List<NoteExportPhoto> = emptyList(),
         extraFolder: Pair<String, File>? = null,
+        videos: List<NoteExportPhoto> = emptyList(),
     ) {
         withContext(Dispatchers.IO) {
             // "wt" (API 26+) trunca si el destino ya existía; sin eso un ZIP a
@@ -973,6 +1030,12 @@ class NotasRepository(
                     if (!audio.source.isFile) continue
                     zos.putNextEntry(ZipEntry("audios/${audio.fileName}"))
                     audio.source.inputStream().use { input -> input.copyTo(zos) }
+                    zos.closeEntry()
+                }
+                for (video in videos) {
+                    if (!video.source.isFile) continue
+                    zos.putNextEntry(ZipEntry("videos/${video.fileName}"))
+                    video.source.inputStream().use { input -> input.copyTo(zos) }
                     zos.closeEntry()
                 }
                 extraFolder?.let { (folderName, dir) ->
@@ -1211,6 +1274,16 @@ class NotasRepository(
                 imageWrites.add(path to file)
             }
             noteObj.put("audios", audiosJson)
+            val videoFiles = noteVideoDir(nwt.note.id).listFiles()?.filter { it.isFile }.orEmpty()
+            if (videoFiles.isNotEmpty()) {
+                val videosJson = JSONArray()
+                for (file in videoFiles) {
+                    val path = "videos/$exportId/${file.name}"
+                    videosJson.put(JSONObject().put("path", path).put("fileName", file.name))
+                    imageWrites.add(path to file)
+                }
+                noteObj.put("videos", videosJson)
+            }
             if (nwt.note.checklistContent.isNotEmpty()) {
                 noteObj.put("checklistContent", nwt.note.checklistContent)
             }
@@ -1429,6 +1502,20 @@ class NotasRepository(
                         )
                     }
                 }
+                val videos = n.optJSONArray("videos")
+                if (videos != null) {
+                    val dir = noteVideoDir(noteId).apply { mkdirs() }
+                    for (j in 0 until videos.length()) {
+                        val video = videos.getJSONObject(j)
+                        val src = resolveZipEntrySafe(stagingDir, video.getString("path"))
+                        if (!src.isFile) continue
+                        // El cuerpo cita el vídeo por este nombre.
+                        val name = safeFileName(video.optString("fileName", src.name), fallback = src.name)
+                        src.inputStream().use { inp ->
+                            resolveInside(dir, name).outputStream().use { out -> inp.copyTo(out) }
+                        }
+                    }
+                }
                 restoreImportedWebPage(stagingDir, noteId, item.preferredUid, n)
                 restoreImportedReminder(stagingDir, noteId, n)
                 syncNoteLinks(noteId, content)
@@ -1544,6 +1631,8 @@ class NotasRepository(
         private val AUDIO_EXTENSIONS = setOf(
             "mp3", "m4a", "aac", "ogg", "wav", "3gp", "opus", "flac", "mp4", "amr",
         )
+
+        private val VIDEO_EXTENSIONS = setOf("mp4", "m4v", "webm", "3gp", "mkv", "mov")
 
         fun likePattern(raw: String): String {
             if (raw.isBlank()) return "%"

@@ -160,6 +160,7 @@ fun DetailScreen(
     var isReplacing by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var replaceText by remember { mutableStateOf("") }
+    var findMatchCase by remember { mutableStateOf(true) }
     var findMatchIndex by remember { mutableIntStateOf(-1) }
     var findNavToken by remember { mutableIntStateOf(0) }
     var showManageTags by remember { mutableStateOf(false) }
@@ -320,6 +321,7 @@ fun DetailScreen(
         findQuery = ""
         replaceText = ""
         findMatchIndex = -1
+        findMatchCase = true
     }
 
     val findBody = if (isFinding) {
@@ -327,21 +329,26 @@ fun DetailScreen(
     } else {
         ""
     }
-    val findStarts = remember(isFinding, findQuery, findBody) {
-        if (!isFinding || findQuery.isEmpty()) emptyList() else findMatchStarts(findBody, findQuery)
+    val findStarts = remember(isFinding, findQuery, findBody, findMatchCase) {
+        if (!isFinding || findQuery.isEmpty()) {
+            emptyList()
+        } else {
+            findMatchStarts(findBody, findQuery, findMatchCase)
+        }
     }
     val effectiveFindIndex = when {
         findStarts.isEmpty() -> -1
         findMatchIndex in findStarts.indices -> findMatchIndex
         else -> 0
     }
-    val findState = remember(isFinding, findQuery, findStarts, effectiveFindIndex, findNavToken) {
+    val findState = remember(isFinding, findQuery, findStarts, effectiveFindIndex, findNavToken, findMatchCase) {
         InNoteFindState(
             active = isFinding,
             query = findQuery,
             matchStarts = findStarts,
             activeIndex = effectiveFindIndex,
             navToken = findNavToken,
+            matchCase = findMatchCase,
         )
     }
 
@@ -677,14 +684,29 @@ fun DetailScreen(
                     query = findQuery,
                     replacement = replaceText,
                     showReplace = isReplacing,
+                    matchCase = findMatchCase,
                     matchCount = findStarts.size,
                     activeIndex = effectiveFindIndex,
+                    onMatchCaseChange = { checked ->
+                        findMatchCase = checked
+                        val nextStarts = if (findQuery.isEmpty()) {
+                            emptyList()
+                        } else {
+                            findMatchStarts(viewModel.draftContent.value, findQuery, checked)
+                        }
+                        findMatchIndex = if (nextStarts.isEmpty()) -1 else 0
+                        if (nextStarts.isNotEmpty()) findNavToken++
+                    },
                     onQueryChange = { next ->
                         if (isEditing && next.isNotEmpty() && viewModel.contentDisplayMode.value != ContentDisplayMode.TXT) {
                             viewModel.setContentDisplayMode(ContentDisplayMode.TXT)
                         }
                         findQuery = next
-                        val nextStarts = if (next.isEmpty()) emptyList() else findMatchStarts(viewModel.draftContent.value, next)
+                        val nextStarts = if (next.isEmpty()) {
+                            emptyList()
+                        } else {
+                            findMatchStarts(viewModel.draftContent.value, next, findMatchCase)
+                        }
                         findMatchIndex = if (nextStarts.isEmpty()) -1 else 0
                         if (nextStarts.isNotEmpty()) findNavToken++
                     },
@@ -708,7 +730,7 @@ fun DetailScreen(
                     onReplaceCurrent = {
                         val start = findStarts.getOrNull(effectiveFindIndex)
                         if (start != null) {
-                            val result = viewModel.replaceOccurrenceInBody(start, findQuery, replaceText)
+                            val result = viewModel.replaceOccurrenceInBody(start, findQuery, replaceText, findMatchCase)
                             if (result != null) {
                                 findMatchIndex = result.nextActiveIndex
                                 findNavToken++
@@ -716,9 +738,9 @@ fun DetailScreen(
                         }
                     },
                     onReplaceAll = {
-                        val count = viewModel.replaceAllInBody(findQuery, replaceText)
+                        val count = viewModel.replaceAllInBody(findQuery, replaceText, findMatchCase)
                         if (count > 0) {
-                            val remaining = findMatchStarts(viewModel.draftContent.value, findQuery)
+                            val remaining = findMatchStarts(viewModel.draftContent.value, findQuery, findMatchCase)
                             findMatchIndex = if (remaining.isEmpty()) -1 else 0
                             findNavToken++
                             scope.launch {
@@ -798,6 +820,7 @@ fun DetailScreen(
                                 findQuery = ""
                                 replaceText = ""
                                 findMatchIndex = -1
+                                findMatchCase = true
                                 isReplacing = false
                                 isFinding = true
                             },
@@ -810,6 +833,7 @@ fun DetailScreen(
                                 findQuery = ""
                                 replaceText = ""
                                 findMatchIndex = -1
+                                findMatchCase = true
                                 isReplacing = true
                                 isFinding = true
                             },
@@ -1092,8 +1116,8 @@ private fun DetailContentModeRow(viewModel: DetailViewModel) {
 }
 
 /**
- * Nota HTML. Creada en la app: en edición, el editor y la barra de MD con
- * checklists y audios insertados donde está el cursor; en lectura, todo
+ * Nota HTML. Creada en la app: en edición, el editor con formato (sin selector
+ * MD/TXT) y la barra con checklists, audios y vídeos; en lectura, todo
  * mezclado en un visor web. Página importada: en lectura se ve tal cual y en
  * edición se edita sobre la propia página (la copia de la app).
  */
@@ -1126,8 +1150,6 @@ private fun HtmlNoteSection(
     }
 
     if (isEditing) {
-        DetailContentModeRow(viewModel)
-        Spacer(Modifier.height(12.dp))
         DraftTitleField(viewModel)
         Spacer(Modifier.height(8.dp))
         DraftContentEditor(
@@ -1153,6 +1175,7 @@ private fun HtmlNoteSection(
                     tracks.firstOrNull { File(it.storedPath).name == fileName }
                         ?.let { HtmlNoteAudio(src = it.storedPath, title = it.displayName) }
                 },
+                resolveVideo = { fileName -> viewModel.videoFile(fileName)?.absolutePath },
                 mapUrl = { url -> noteAssetUrl(filesDir, noteId, url) },
             )
         }
@@ -1271,7 +1294,8 @@ private fun DraftContentEditor(
     // pulsación recompondría el editor completo (y su toolbar).
     val contentMode by viewModel.contentDisplayMode.collectAsStateWithLifecycle()
 
-    when (contentMode) {
+    // Las notas HTML no tienen selector MD/TXT: siempre se editan con formato.
+    when (if (htmlBlocks) ContentDisplayMode.MD else contentMode) {
         ContentDisplayMode.TXT -> PlainTextDraftEditor(
             viewModel = viewModel,
             scrollState = scrollState,
@@ -1375,9 +1399,9 @@ private fun PlainTextDraftEditor(
         }
     }
 
-    val visualTransformation = remember(findState.active, findState.query, findState.activeIndex) {
+    val visualTransformation = remember(findState.active, findState.query, findState.activeIndex, findState.matchCase) {
         if (findState.active && findState.query.isNotEmpty()) {
-            FindHighlightTransformation(findState.query, findState.activeIndex)
+            FindHighlightTransformation(findState.query, findState.activeIndex, findState.matchCase)
         } else {
             VisualTransformation.None
         }
@@ -1945,6 +1969,7 @@ private data class InNoteFindState(
     val matchStarts: List<Int> = emptyList(),
     val activeIndex: Int = -1,
     val navToken: Int = 0,
+    val matchCase: Boolean = true,
 ) {
     val activeRange: TextRange?
         get() {
@@ -1957,10 +1982,11 @@ private data class InNoteFindState(
 private data class FindHighlightTransformation(
     val query: String,
     val activeIndex: Int,
+    val matchCase: Boolean,
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         if (query.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
-        val starts = findMatchStarts(text.text, query)
+        val starts = findMatchStarts(text.text, query, matchCase)
         if (starts.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
         val highlighted = buildFindHighlightedString(
             text = text.text,
@@ -2031,8 +2057,10 @@ private fun FindTopBar(
     query: String,
     replacement: String,
     showReplace: Boolean,
+    matchCase: Boolean,
     matchCount: Int,
     activeIndex: Int,
+    onMatchCaseChange: (Boolean) -> Unit,
     onQueryChange: (String) -> Unit,
     onReplacementChange: (String) -> Unit,
     onPrevious: () -> Unit,
@@ -2116,6 +2144,22 @@ private fun FindTopBar(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 8.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(
+                    checked = matchCase,
+                    onCheckedChange = onMatchCaseChange,
+                )
+                Text(
+                    text = stringResource(R.string.find_match_case),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = NegroTexto,
+                )
             }
             Row(
                 modifier = Modifier
