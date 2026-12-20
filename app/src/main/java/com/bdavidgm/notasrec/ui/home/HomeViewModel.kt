@@ -129,6 +129,10 @@ class HomeViewModel(
         _selectedTagIds.value = tagIds
     }
 
+    fun clearTagFilter() {
+        _selectedTagIds.value = emptySet()
+    }
+
     fun toggleExpanded(noteId: Long) {
         val cur = _expandedIds.value.toMutableSet()
         if (noteId in cur) cur.remove(noteId) else cur.add(noteId)

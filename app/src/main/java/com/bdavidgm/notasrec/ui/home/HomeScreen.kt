@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Language
@@ -243,6 +244,7 @@ fun HomeScreen(
         )
     }
 
+    val selectedTagIds by viewModel.selectedTagIds.collectAsStateWithLifecycle()
     NotasScaffold(
         title = stringResource(R.string.app_name),
         snackbarHostState = snackbarHostState,
@@ -256,6 +258,15 @@ fun HomeScreen(
             }
         },
         actions = {
+            if (selectedTagIds.isNotEmpty()) {
+                IconButton(onClick = viewModel::clearTagFilter) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = stringResource(R.string.cd_clear_tag_filter),
+                        tint = NegroTexto,
+                    )
+                }
+            }
             Box {
                 IconButton(onClick = { overflowOpen = true }) {
                     Icon(
