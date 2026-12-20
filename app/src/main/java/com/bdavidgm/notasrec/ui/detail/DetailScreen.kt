@@ -895,123 +895,140 @@ private fun DetailNoteBody(
     // foco; solo atendemos peticiones del tamaño del cursor.
     val maxCursorBringPx = with(density) { 64.dp.toPx() }
     val scrollMarginPx = with(density) { 12.dp.toPx() }
+    val kind = NoteKind.fromStored(note.kind)
+    // El visor web de las notas HTML se queda con los gestos y no deja bajar
+    // hasta el final de la columna: sus etiquetas van fijas debajo.
+    val pinTags = kind == NoteKind.HTML && tags.isNotEmpty()
 
-    Box(
+    Column(
         modifier = modifier
             // El máximo de teclado y barra de navegación: sumarlos deja un hueco
             // del alto de la barra justo encima del teclado.
             .windowInsetsPadding(
                 WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom),
             )
-            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
-            // Fuera del scroll: es exactamente el hueco visible del editor.
-            .onPlaced { viewportCoords = it },
+            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(scrollState)
-                .padding(top = 16.dp)
-                // Dentro del scroll y pegados: comparten coordenadas con el
-                // contenido, el mismo espacio en que llega el rect del cursor.
-                .onPlaced { contentCoords = it }
-                .cursorFollowBringIntoView(
-                    scrollState = scrollState,
-                    viewport = { viewportCoords },
-                    content = { contentCoords },
-                    maxRequestHeightPx = maxCursorBringPx,
-                    marginPx = scrollMarginPx,
-                ),
+                .weight(1f)
+                .fillMaxWidth()
+                // Fuera del scroll: es exactamente el hueco visible del editor.
+                .onPlaced { viewportCoords = it },
         ) {
-            Text(
-                text = noteTimestampLabel(note.createdAtMillis, note.updatedAtMillis),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-            )
-            note.reminderAtMillis?.let { at ->
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onEditReminder)
-                        .padding(vertical = 4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Notifications,
-                        contentDescription = stringResource(R.string.cd_reminder),
-                        tint = CelesteOscuro,
-                    )
-                    Text(
-                        text = buildString {
-                            append(stringResource(R.string.reminder_scheduled, formatNoteInstant(at)))
-                            if (note.reminderWithSound) {
-                                val sound = note.reminderSoundName?.takeIf { it.isNotBlank() }
-                                    ?: stringResource(R.string.reminder_sound_default)
-                                append(" · ")
-                                append(sound)
-                            }
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = NegroTexto,
-                        modifier = Modifier.padding(start = 8.dp),
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            val kind = NoteKind.fromStored(note.kind)
-            when (kind) {
-                NoteKind.CHECKLIST -> ChecklistNoteSection(viewModel = viewModel, isEditing = isEditing)
-                NoteKind.AUDIO -> AudioNoteSection(viewModel = viewModel, isEditing = isEditing)
-                NoteKind.HTML -> HtmlNoteSection(
-                    viewModel = viewModel,
-                    isEditing = isEditing,
-                    scrollState = scrollState,
-                    scrollContent = { contentCoords },
-                    viewportCoords = { viewportCoords },
-                    scrollMarginPx = scrollMarginPx,
-                    findState = findState,
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(top = 16.dp)
+                    // Dentro del scroll y pegados: comparten coordenadas con el
+                    // contenido, el mismo espacio en que llega el rect del cursor.
+                    .onPlaced { contentCoords = it }
+                    .cursorFollowBringIntoView(
+                        scrollState = scrollState,
+                        viewport = { viewportCoords },
+                        content = { contentCoords },
+                        maxRequestHeightPx = maxCursorBringPx,
+                        marginPx = scrollMarginPx,
+                    ),
+            ) {
+                Text(
+                    text = noteTimestampLabel(note.createdAtMillis, note.updatedAtMillis),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                 )
-                NoteKind.TEXT -> {
-                    DetailContentModeRow(viewModel)
-                    Spacer(Modifier.height(12.dp))
-                    if (isEditing) {
-                        DraftTitleField(viewModel)
-                        Spacer(Modifier.height(8.dp))
-                        DraftContentEditor(
-                            viewModel = viewModel,
-                            scrollState = scrollState,
-                            scrollContent = { contentCoords },
-                            viewportCoords = { viewportCoords },
-                            scrollMarginPx = scrollMarginPx,
-                            findState = findState,
+                note.reminderAtMillis?.let { at ->
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onEditReminder)
+                            .padding(vertical = 4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Notifications,
+                            contentDescription = stringResource(R.string.cd_reminder),
+                            tint = CelesteOscuro,
                         )
-                    } else {
-                        ReadOnlyNoteBody(
-                            viewModel = viewModel,
-                            scrollState = scrollState,
-                            viewportCoords = { viewportCoords },
-                            scrollMarginPx = scrollMarginPx,
-                            findState = findState,
+                        Text(
+                            text = buildString {
+                                append(stringResource(R.string.reminder_scheduled, formatNoteInstant(at)))
+                                if (note.reminderWithSound) {
+                                    val sound = note.reminderSoundName?.takeIf { it.isNotBlank() }
+                                        ?: stringResource(R.string.reminder_sound_default)
+                                    append(" · ")
+                                    append(sound)
+                                }
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = NegroTexto,
+                            modifier = Modifier.padding(start = 8.dp),
                         )
                     }
                 }
-            }
-            if (isEditing) {
-                // Hueco extra para poder subir la última línea por encima del teclado.
-                Spacer(Modifier.height(48.dp))
-            }
 
-            if (tags.isNotEmpty()) {
-                Spacer(Modifier.height(20.dp))
-                NoteTagsRow(
-                    tags = tags,
-                    isEditing = isEditing,
-                    onRemoveTag = removeTag,
-                )
+                Spacer(Modifier.height(12.dp))
+
+                when (kind) {
+                    NoteKind.CHECKLIST -> ChecklistNoteSection(viewModel = viewModel, isEditing = isEditing)
+                    NoteKind.AUDIO -> AudioNoteSection(viewModel = viewModel, isEditing = isEditing)
+                    NoteKind.HTML -> HtmlNoteSection(
+                        viewModel = viewModel,
+                        isEditing = isEditing,
+                        scrollState = scrollState,
+                        scrollContent = { contentCoords },
+                        viewportCoords = { viewportCoords },
+                        scrollMarginPx = scrollMarginPx,
+                        findState = findState,
+                    )
+                    NoteKind.TEXT -> {
+                        DetailContentModeRow(viewModel)
+                        Spacer(Modifier.height(12.dp))
+                        if (isEditing) {
+                            DraftTitleField(viewModel)
+                            Spacer(Modifier.height(8.dp))
+                            DraftContentEditor(
+                                viewModel = viewModel,
+                                scrollState = scrollState,
+                                scrollContent = { contentCoords },
+                                viewportCoords = { viewportCoords },
+                                scrollMarginPx = scrollMarginPx,
+                                findState = findState,
+                            )
+                        } else {
+                            ReadOnlyNoteBody(
+                                viewModel = viewModel,
+                                scrollState = scrollState,
+                                viewportCoords = { viewportCoords },
+                                scrollMarginPx = scrollMarginPx,
+                                findState = findState,
+                            )
+                        }
+                    }
+                }
+                if (isEditing) {
+                    // Hueco extra para poder subir la última línea por encima del teclado.
+                    Spacer(Modifier.height(48.dp))
+                }
+
+                if (tags.isNotEmpty() && !pinTags) {
+                    Spacer(Modifier.height(20.dp))
+                    NoteTagsRow(
+                        tags = tags,
+                        isEditing = isEditing,
+                        onRemoveTag = removeTag,
+                    )
+                }
             }
+        }
+        if (pinTags) {
+            Spacer(Modifier.height(8.dp))
+            NoteTagsRow(
+                tags = tags,
+                isEditing = isEditing,
+                onRemoveTag = removeTag,
+            )
         }
     }
 }
