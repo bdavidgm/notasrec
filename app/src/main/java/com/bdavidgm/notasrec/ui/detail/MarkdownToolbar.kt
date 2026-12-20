@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.FormatBold
 import androidx.compose.material.icons.filled.FormatItalic
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.FormatStrikethrough
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NoteAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -120,6 +122,8 @@ fun RichMarkdownFormatToolbar(
     onToggleCode: () -> Unit,
     onToggleInlineCode: () -> Unit,
     modifier: Modifier = Modifier,
+    onInsertChecklist: (() -> Unit)? = null,
+    onInsertAudio: (() -> Unit)? = null,
 ) {
     var showLinkDialog by remember { mutableStateOf(false) }
     var headingLevel by remember { mutableIntStateOf(0) }
@@ -217,6 +221,20 @@ fun RichMarkdownFormatToolbar(
                 contentDescription = stringResource(R.string.cd_insert_photo),
                 onClick = onInsertPhoto,
             )
+            if (onInsertChecklist != null) {
+                FormatIconButton(
+                    imageVector = Icons.Filled.Checklist,
+                    contentDescription = stringResource(R.string.cd_insert_checklist),
+                    onClick = onInsertChecklist,
+                )
+            }
+            if (onInsertAudio != null) {
+                FormatIconButton(
+                    imageVector = Icons.Filled.Mic,
+                    contentDescription = stringResource(R.string.cd_insert_audio),
+                    onClick = onInsertAudio,
+                )
+            }
         }
     }
 
@@ -382,7 +400,7 @@ private fun applyHeading(state: RichTextState, level: Int) {
 }
 
 @Composable
-private fun FormatIconButton(
+internal fun FormatIconButton(
     imageVector: ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
@@ -422,7 +440,7 @@ private fun FormatTextButton(
 }
 
 @Composable
-private fun LinkInsertDialog(
+internal fun LinkInsertDialog(
     initialText: String,
     onDismiss: () -> Unit,
     onConfirm: (text: String, url: String) -> Unit,

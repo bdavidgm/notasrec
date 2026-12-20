@@ -19,6 +19,7 @@ data class NoteTagJoinRow(
     val reminderWithSound: Boolean,
     val reminderSoundUri: String?,
     val reminderSoundName: String?,
+    val checklistContent: String,
     @ColumnInfo(name = "tagId")
     val tagId: Long,
     @ColumnInfo(name = "tagName")

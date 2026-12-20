@@ -32,6 +32,7 @@ sealed interface BackupFeedback {
     data object ImportFail : BackupFeedback
     data class OpenDocumentOk(val noteId: Long) : BackupFeedback
     data object OpenDocumentFail : BackupFeedback
+    data object WebImportFail : BackupFeedback
 }
 
 class HomeViewModel(
@@ -80,6 +81,7 @@ class HomeViewModel(
         val title: String,
         val checklist: Boolean,
         val audio: Boolean,
+        val html: Boolean,
         val timeLabel: String,
         val tagNames: List<String>,
         val depth: Int,
@@ -188,6 +190,18 @@ class HomeViewModel(
         }
     }
 
+    /** Página web guardada por un navegador (archivo, ZIP o carpeta) como nota HTML nueva. */
+    fun importWebPage(sourceUri: Uri, isTree: Boolean, onOpened: (Long) -> Unit = {}) {
+        viewModelScope.launch {
+            try {
+                val noteId = repository.importWebPageAsNewNote(sourceUri, isTree)
+                onOpened(noteId)
+            } catch (_: Exception) {
+                _backupFeedback.send(BackupFeedback.WebImportFail)
+            }
+        }
+    }
+
     companion object {
         fun factory(repository: NotasRepository) = object : ViewModelProvider.Factory {
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -205,6 +219,7 @@ private fun NoteSummary.toCardUi(entry: NoteTreeEntry<NoteSummary>): HomeViewMod
         title = title,
         checklist = NoteKind.fromStored(kind) == NoteKind.CHECKLIST,
         audio = NoteKind.fromStored(kind) == NoteKind.AUDIO,
+        html = NoteKind.fromStored(kind) == NoteKind.HTML,
         timeLabel = noteTimestampLabel(createdAtMillis, updatedAtMillis),
         tagNames = tags.map { it.name },
         depth = entry.depth,

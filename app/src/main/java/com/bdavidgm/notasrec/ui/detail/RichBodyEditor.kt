@@ -108,8 +108,12 @@ import com.bdavidgm.notasrec.R
 import com.bdavidgm.notasrec.ui.theme.Celeste
 import com.bdavidgm.notasrec.ui.theme.CelesteOscuro
 import com.bdavidgm.notasrec.ui.theme.NegroTexto
+import com.bdavidgm.notasrec.ui.util.HtmlNoteSegment
 import com.bdavidgm.notasrec.ui.util.NOTE_LINK_BOUNDARY
+import com.bdavidgm.notasrec.ui.util.audioBlockMarkdown
+import com.bdavidgm.notasrec.ui.util.checklistBlockMarkdown
 import com.bdavidgm.notasrec.ui.util.ensurePureMarkdown
+import com.bdavidgm.notasrec.ui.util.splitHtmlNoteSegments
 import com.bdavidgm.notasrec.ui.util.ensureRichLinkBoundaries
 import com.bdavidgm.notasrec.ui.util.parseNoteLinkUid
 import com.mohamedrejeb.richeditor.model.RichSpanStyle
@@ -152,6 +156,12 @@ private sealed interface BodyBlock {
         fun imageModel(): Any =
             if (url.startsWith(FILE_SCHEME)) File(url.removePrefix(FILE_SCHEME)) else url
     }
+
+    /** Solo en notas HTML: checklist incrustado (`[ ] …` / `[x] …`). */
+    data class Checklist(override val id: Long, val content: String) : BodyBlock
+
+    /** Solo en notas HTML: audio de la nota, por nombre de fichero. */
+    data class Audio(override val id: Long, val fileName: String) : BodyBlock
 }
 
 private const val FILE_SCHEME = "file://"
@@ -172,7 +182,34 @@ private fun RichTextState.toPureMarkdown(): String = ensurePureMarkdown(toMarkdo
  * Parte el Markdown en bloques. Cada foto queda entre dos bloques de texto (aunque
  * estén vacíos), así que siempre hay sitio donde escribir antes y después.
  */
-private fun parseBodyBlocks(markdown: String, newId: () -> Long): List<BodyBlock> {
+private fun parseBodyBlocks(markdown: String, newId: () -> Long, htmlBlocks: Boolean): List<BodyBlock> {
+    if (!htmlBlocks) return parseProseBlocks(markdown, newId)
+    val blocks = mutableListOf<BodyBlock>()
+    for (segment in splitHtmlNoteSegments(markdown)) {
+        when (segment) {
+            is HtmlNoteSegment.Markdown -> blocks += parseProseBlocks(segment.text, newId)
+            is HtmlNoteSegment.Checklist -> blocks += BodyBlock.Checklist(newId(), segment.content)
+            is HtmlNoteSegment.Audio -> blocks += BodyBlock.Audio(newId(), segment.fileName)
+        }
+    }
+    // Igual que con las fotos: siempre hay un tramo de texto antes y después.
+    val out = mutableListOf<BodyBlock>()
+    for (block in blocks) {
+        val last = out.lastOrNull()
+        if (block is BodyBlock.Text && last is BodyBlock.Text) {
+            out[out.lastIndex] = last.copy(
+                markdown = listOf(last.markdown, block.markdown).filter { it.isNotBlank() }.joinToString("\n\n"),
+            )
+            continue
+        }
+        if (block !is BodyBlock.Text && last !is BodyBlock.Text) out += BodyBlock.Text(newId(), "")
+        out += block
+    }
+    if (out.lastOrNull() !is BodyBlock.Text) out += BodyBlock.Text(newId(), "")
+    return out
+}
+
+private fun parseProseBlocks(markdown: String, newId: () -> Long): List<BodyBlock> {
     val blocks = mutableListOf<BodyBlock>()
     var cursor = 0
     IMAGE_MARKDOWN.findAll(markdown).forEach { match ->
@@ -697,11 +734,13 @@ private class BodyTextHandle(
 /** A dónde llevar el cursor tras insertar una foto o unir bloques. */
 private data class LineFocus(val id: Long, val offset: Int)
 
-private class BodyBlocksState(initialMarkdown: String) {
+private class BodyBlocksState(initialMarkdown: String, private val htmlBlocks: Boolean) {
     val blocks: SnapshotStateList<BodyBlock> = mutableStateListOf()
 
     private val handles = mutableMapOf<Long, BodyTextHandle>()
     private val markdownById = mutableMapOf<Long, String>()
+    // Fuera de la lista: cada casilla no debe recomponer todos los bloques.
+    private val checklistById = mutableMapOf<Long, String>()
     private var lastId = 0L
 
     init {
@@ -709,18 +748,28 @@ private class BodyBlocksState(initialMarkdown: String) {
     }
 
     fun load(markdown: String) {
-        val parsed = parseBodyBlocks(markdown, ::newId)
+        val parsed = parseBodyBlocks(markdown, ::newId, htmlBlocks)
         blocks.clear()
         markdownById.clear()
+        checklistById.clear()
         handles.clear()
         parsed.forEach { block ->
             when (block) {
                 is BodyBlock.Text -> addText(block.markdown)
                 is BodyBlock.Photo -> blocks.add(block)
                 is BodyBlock.Quote -> addText(quoteMarkdown(block.markdown))
+                is BodyBlock.Checklist -> {
+                    checklistById[block.id] = block.content
+                    blocks.add(block)
+                }
+                is BodyBlock.Audio -> blocks.add(block)
             }
         }
         if (blocks.isEmpty()) addText("")
+    }
+
+    fun updateChecklist(id: Long, content: String) {
+        checklistById[id] = content
     }
 
     fun registerHandle(id: Long, handle: BodyTextHandle?) {
@@ -767,21 +816,34 @@ private class BodyBlocksState(initialMarkdown: String) {
         blocks.removeAll { it.id == id }
         handles.remove(id)
         markdownById.remove(id)
+        checklistById.remove(id)
         if (index >= 0) coalesceAdjacentTextAt(index.coerceAtMost(blocks.lastIndex.coerceAtLeast(0)))
     }
 
+    fun insertPhoto(focusedTextId: Long?, url: String): Long =
+        insertBlock(focusedTextId, BodyBlock.Photo(id = newId(), alt = "", url = url))
+
+    fun insertChecklist(focusedTextId: Long?): Long {
+        val block = BodyBlock.Checklist(id = newId(), content = "")
+        checklistById[block.id] = ""
+        return insertBlock(focusedTextId, block)
+    }
+
+    fun insertAudio(focusedTextId: Long?, fileName: String): Long =
+        insertBlock(focusedTextId, BodyBlock.Audio(id = newId(), fileName = fileName))
+
     /**
-     * Inserta la foto en el cursor del bloque [focusedTextId] partiéndolo en dos.
-     * Devuelve el id del bloque de texto que queda debajo, para darle el foco.
+     * Inserta [inserted] (foto, checklist o audio) en el cursor del bloque
+     * [focusedTextId] partiéndolo en dos. Devuelve el id del bloque de texto que
+     * queda debajo, para darle el foco.
      */
-    fun insertPhoto(focusedTextId: Long?, url: String): Long {
-        val photo = BodyBlock.Photo(id = newId(), alt = "", url = url)
+    private fun insertBlock(focusedTextId: Long?, inserted: BodyBlock): Long {
         val index = blocks.indexOfFirst { it.id == focusedTextId }
         val split = focusedTextId?.let { handles[it] }?.splitAtCursor()
 
         val removedId = focusedTextId
         if (index < 0 || split == null || removedId == null) {
-            blocks += photo
+            blocks += inserted
             return addText("").id
         }
 
@@ -790,7 +852,7 @@ private class BodyBlocksState(initialMarkdown: String) {
         blocks.removeAt(index + 1)
         markdownById.remove(removedId)
         handles.remove(removedId)
-        blocks.add(index + 1, photo)
+        blocks.add(index + 1, inserted)
         return addText(split.second.trimStart(), index + 2).id
     }
 
@@ -838,6 +900,8 @@ private class BodyBlocksState(initialMarkdown: String) {
                 }
                 is BodyBlock.Quote -> parts += quoteMarkdown(quoteText(block, live))
                 is BodyBlock.Photo -> parts += block.toMarkdown()
+                is BodyBlock.Checklist -> parts += checklistBlockMarkdown(checklistById[block.id] ?: block.content)
+                is BodyBlock.Audio -> parts += audioBlockMarkdown(block.fileName)
             }
         }
         return parts.joinToString("\n\n")
@@ -864,8 +928,9 @@ internal fun RichMarkdownDraftEditor(
     viewModel: DetailViewModel,
     scrollState: ScrollState,
     scrollContent: () -> LayoutCoordinates?,
+    htmlBlocks: Boolean = false,
 ) {
-    val body = remember(viewModel) { BodyBlocksState(viewModel.draftContent.value) }
+    val body = remember(viewModel) { BodyBlocksState(viewModel.draftContent.value, htmlBlocks) }
     var lastPushed by remember(viewModel) { mutableStateOf(viewModel.draftContent.value) }
     // userEdited se activa también al recibir el foco un bloque: desde ese momento
     // el cursor es del usuario y ninguna recarga rehace los bloques bajo sus pies.
@@ -894,9 +959,23 @@ internal fun RichMarkdownDraftEditor(
     var noteLinkState by remember { mutableStateOf<RichTextState?>(null) }
     var cameraTarget by remember { mutableStateOf<File?>(null) }
 
+    var showAudioDialog by remember { mutableStateOf(false) }
+
     val insertPhoto: (String) -> Unit = { path ->
         pendingFocus = body.insertPhoto(focusedTextId, "$FILE_SCHEME$path").let { LineFocus(it, 0) }
         push()
+    }
+
+    if (showAudioDialog) {
+        InsertAudioDialog(
+            viewModel = viewModel,
+            onInserted = { fileName ->
+                showAudioDialog = false
+                pendingFocus = LineFocus(body.insertAudio(focusedTextId, fileName), 0)
+                push()
+            },
+            onDismiss = { showAudioDialog = false },
+        )
     }
 
     val galleryLauncher = rememberLauncherForActivityResult(
@@ -1006,6 +1085,19 @@ internal fun RichMarkdownDraftEditor(
             val editor = activeState ?: return@RichMarkdownFormatToolbar
             toggleInlineCodeParagraph(editor)
         },
+        onInsertChecklist = if (htmlBlocks) {
+            {
+                body.insertChecklist(focusedTextId)
+                push()
+            }
+        } else {
+            null
+        },
+        onInsertAudio = if (htmlBlocks) {
+            { showAudioDialog = true }
+        } else {
+            null
+        },
         modifier = Modifier
             .zIndex(1f)
             .onPlaced { coords ->
@@ -1091,6 +1183,29 @@ internal fun RichMarkdownDraftEditor(
                             body.remove(block.id)
                             push()
                             viewModel.removeBodyPhoto(block.url)
+                        },
+                    )
+
+                    is BodyBlock.Checklist -> EmbeddedChecklistBlock(
+                        initialContent = block.content,
+                        onChange = { content ->
+                            userEdited = true
+                            body.updateChecklist(block.id, content)
+                            push()
+                        },
+                        onRemoveBlock = {
+                            body.remove(block.id)
+                            push()
+                        },
+                    )
+
+                    is BodyBlock.Audio -> EmbeddedAudioBlock(
+                        viewModel = viewModel,
+                        fileName = block.fileName,
+                        onRemoveBlock = {
+                            body.remove(block.id)
+                            push()
+                            viewModel.removeBodyAudio(block.fileName)
                         },
                     )
                 }
@@ -1428,7 +1543,7 @@ internal fun ReadOnlyRichMarkdownBody(
 
     val blocks = remember(markdown) {
         var lastId = 0L
-        parseBodyBlocks(markdown) { ++lastId }
+        parseBodyBlocks(markdown, { ++lastId }, htmlBlocks = false)
     }
 
     val platformUriHandler = LocalUriHandler.current
@@ -1452,6 +1567,9 @@ internal fun ReadOnlyRichMarkdownBody(
                         is BodyBlock.Quote -> ReadOnlyTextBlock(quoteMarkdown(block.markdown))
 
                         is BodyBlock.Photo -> BodyPhotoBlock(photo = block, onRemove = null)
+
+                        // La lectura con bloques HTML la hace el visor web.
+                        is BodyBlock.Checklist, is BodyBlock.Audio -> Unit
                     }
                 }
             }

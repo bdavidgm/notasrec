@@ -109,15 +109,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bdavidgm.notasrec.R
 import com.bdavidgm.notasrec.data.NoteKind
 import com.bdavidgm.notasrec.data.local.NoteEntity
+import com.bdavidgm.notasrec.data.local.NoteWebPageEntity
 import com.bdavidgm.notasrec.data.local.TagEntity
 import com.bdavidgm.notasrec.ui.components.CelesteElevatedButton
 import com.bdavidgm.notasrec.ui.components.NotasScaffold
 import com.bdavidgm.notasrec.ui.components.TopBarTextButton
 import com.bdavidgm.notasrec.ui.theme.Celeste
+import com.bdavidgm.notasrec.ui.theme.CelesteClaro
 import com.bdavidgm.notasrec.ui.theme.CelesteOscuro
 import com.bdavidgm.notasrec.ui.theme.NegroTexto
 import com.bdavidgm.notasrec.ui.util.NoteCopyOptions
+import com.bdavidgm.notasrec.ui.util.HtmlNoteAudio
 import com.bdavidgm.notasrec.ui.util.NoteExportFormat
+import com.bdavidgm.notasrec.ui.util.buildHtmlNoteDocument
 import com.bdavidgm.notasrec.ui.util.buildNoteCopyText
 import com.bdavidgm.notasrec.ui.util.findMatchStarts
 import com.bdavidgm.notasrec.ui.util.formatNoteInstant
@@ -128,6 +132,7 @@ import com.bdavidgm.notasrec.ui.util.suggestedNoteExportZipFileName
 import com.bdavidgm.notasrec.ui.util.textNoteStats
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
+import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -226,6 +231,16 @@ fun DetailScreen(
     }
 
     LaunchedEffect(Unit) {
+        viewModel.webFeedback.collect { feedback ->
+            val message = when (feedback) {
+                NoteWebFeedback.SaveFail -> R.string.snackbar_web_save_error
+                NoteWebFeedback.ResourcesNotFound -> R.string.snackbar_web_resources_not_found
+            }
+            snackbarHostState.showSnackbar(context.getString(message))
+        }
+    }
+
+    LaunchedEffect(Unit) {
         viewModel.navigateToNote.collect { targetId ->
             onOpenNote(targetId)
         }
@@ -262,6 +277,18 @@ fun DetailScreen(
         if (uri != null && format != null) {
             viewModel.exportNoteAsZip(uri, format)
         }
+    }
+
+    val exportHtmlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(NoteExportFormat.HTML.mimeType),
+    ) { uri ->
+        if (uri != null) viewModel.exportNoteAsHtml(uri)
+    }
+
+    val exportHtmlZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*"),
+    ) { uri ->
+        if (uri != null) viewModel.exportNoteAsHtmlZip(uri)
     }
 
     val exportPdfLauncher = rememberLauncherForActivityResult(
@@ -387,6 +414,31 @@ fun DetailScreen(
                             colors = dialogActionColors,
                         ) {
                             Text(stringResource(R.string.action_export_audio_folder))
+                        }
+                    } else if (NoteKind.fromStored(nwt?.note?.kind) == NoteKind.HTML) {
+                        TextButton(
+                            onClick = {
+                                showExportDialog = false
+                                scope.launch {
+                                    if (viewModel.htmlExportNeedsZip()) {
+                                        launchCreateDocument(
+                                            exportHtmlZipLauncher,
+                                            suggestedNoteExportZipFileName(viewModel.draftTitle.value),
+                                        )
+                                    } else {
+                                        launchCreateDocument(
+                                            exportHtmlLauncher,
+                                            suggestedNoteExportFileName(
+                                                viewModel.draftTitle.value,
+                                                NoteExportFormat.HTML,
+                                            ),
+                                        )
+                                    }
+                                }
+                            },
+                            colors = dialogActionColors,
+                        ) {
+                            Text(stringResource(R.string.action_export_html))
                         }
                     } else {
                         TextButton(
@@ -762,6 +814,8 @@ fun DetailScreen(
                                 isFinding = true
                             },
                         )
+                    }
+                    if (NoteKind.fromStored(nwt?.note?.kind) in setOf(NoteKind.TEXT, NoteKind.HTML)) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.action_note_properties)) },
                             onClick = {
@@ -911,6 +965,15 @@ private fun DetailNoteBody(
             when (kind) {
                 NoteKind.CHECKLIST -> ChecklistNoteSection(viewModel = viewModel, isEditing = isEditing)
                 NoteKind.AUDIO -> AudioNoteSection(viewModel = viewModel, isEditing = isEditing)
+                NoteKind.HTML -> HtmlNoteSection(
+                    viewModel = viewModel,
+                    isEditing = isEditing,
+                    scrollState = scrollState,
+                    scrollContent = { contentCoords },
+                    viewportCoords = { viewportCoords },
+                    scrollMarginPx = scrollMarginPx,
+                    findState = findState,
+                )
                 NoteKind.TEXT -> {
                     DetailContentModeRow(viewModel)
                     Spacer(Modifier.height(12.dp))
@@ -1011,6 +1074,133 @@ private fun DetailContentModeRow(viewModel: DetailViewModel) {
     )
 }
 
+/**
+ * Nota HTML. Creada en la app: en edición, el editor y la barra de MD con
+ * checklists y audios insertados donde está el cursor; en lectura, todo
+ * mezclado en un visor web. Página importada: en lectura se ve tal cual y en
+ * edición se edita sobre la propia página (la copia de la app).
+ */
+@Composable
+private fun HtmlNoteSection(
+    viewModel: DetailViewModel,
+    isEditing: Boolean,
+    scrollState: ScrollState,
+    scrollContent: () -> LayoutCoordinates?,
+    viewportCoords: () -> LayoutCoordinates?,
+    scrollMarginPx: Float,
+    findState: InNoteFindState,
+) {
+    val webState by viewModel.webPageState.collectAsStateWithLifecycle()
+    val followLink = remember(viewModel) { viewModel::followNoteLink }
+    val state = webState ?: return
+    val page = state.page
+
+    if (page != null) {
+        if (isEditing) {
+            DraftTitleField(viewModel)
+            Spacer(Modifier.height(8.dp))
+            ImportedWebPageEditor(page = page, onSave = viewModel::saveWebPageHtml)
+        } else {
+            val revision by viewModel.webPageRevision.collectAsStateWithLifecycle()
+            MissingWebResourcesNotice(viewModel, page)
+            ImportedWebPageReader(page = page, revision = revision, onNoteLink = followLink)
+        }
+        return
+    }
+
+    if (isEditing) {
+        DetailContentModeRow(viewModel)
+        Spacer(Modifier.height(12.dp))
+        DraftTitleField(viewModel)
+        Spacer(Modifier.height(8.dp))
+        DraftContentEditor(
+            viewModel = viewModel,
+            scrollState = scrollState,
+            scrollContent = scrollContent,
+            viewportCoords = viewportCoords,
+            scrollMarginPx = scrollMarginPx,
+            findState = findState,
+            htmlBlocks = true,
+        )
+    } else {
+        val title by viewModel.draftTitle.collectAsStateWithLifecycle()
+        val body by viewModel.draftContent.collectAsStateWithLifecycle()
+        val tracks by viewModel.audioTracks.collectAsStateWithLifecycle()
+        val filesDir = LocalContext.current.filesDir
+        val noteId = viewModel.id
+        val html = remember(title, body, tracks) {
+            buildHtmlNoteDocument(
+                title = title,
+                markdown = body,
+                resolveAudio = { fileName ->
+                    tracks.firstOrNull { File(it.storedPath).name == fileName }
+                        ?.let { HtmlNoteAudio(src = it.storedPath, title = it.displayName) }
+                },
+                mapUrl = { url -> noteAssetUrl(filesDir, noteId, url) },
+            )
+        }
+        HtmlDocumentView(
+            html = html,
+            noteId = noteId,
+            onNoteLink = followLink,
+        )
+    }
+}
+
+/**
+ * "Abrir con" solo da acceso al HTML, no a su carpeta `pagina_files`; sin ella
+ * la página sale sin estilos ni imágenes. Se ofrece elegirla para copiarla.
+ */
+@Composable
+private fun MissingWebResourcesNotice(viewModel: DetailViewModel, page: NoteWebPageEntity) {
+    LaunchedEffect(page.importedAtMillis) {
+        viewModel.refreshMissingWebResources()
+    }
+    val missing by viewModel.missingWebResources.collectAsStateWithLifecycle()
+    if (missing.isEmpty()) return
+    val pickFolder = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) viewModel.addWebPageResources(uri)
+    }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = CelesteClaro.copy(alpha = 0.45f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text(
+                text = stringResource(
+                    R.string.web_resources_missing_message,
+                    missing.joinToString(", ") { "«$it»" },
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = NegroTexto,
+            )
+            TextButton(
+                onClick = { runCatching { pickFolder.launch(null) } },
+                modifier = Modifier.align(Alignment.End),
+            ) {
+                Text(stringResource(R.string.action_choose_web_resources), color = CelesteOscuro)
+            }
+        }
+    }
+}
+
+/** Tipos que el selector ofrece al importar una página guardada. */
+internal val WEB_PAGE_MIME_TYPES = arrayOf(
+    "text/html",
+    "application/xhtml+xml",
+    "multipart/related",
+    "application/x-mimearchive",
+    "message/rfc822",
+    "application/zip",
+    "application/x-zip-compressed",
+    "application/octet-stream",
+)
+
 @Composable
 private fun ChecklistNoteSection(
     viewModel: DetailViewModel,
@@ -1058,6 +1248,7 @@ private fun DraftContentEditor(
     viewportCoords: () -> LayoutCoordinates?,
     scrollMarginPx: Float,
     findState: InNoteFindState,
+    htmlBlocks: Boolean = false,
 ) {
     // Ojo: aquí NO se colecta draftContent. Si se leyera en composición, cada
     // pulsación recompondría el editor completo (y su toolbar).
@@ -1075,6 +1266,7 @@ private fun DraftContentEditor(
             viewModel = viewModel,
             scrollState = scrollState,
             scrollContent = scrollContent,
+            htmlBlocks = htmlBlocks,
         )
     }
 }

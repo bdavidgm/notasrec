@@ -30,4 +30,6 @@ data class NoteEntity(
     /** `content://` de una melodía del sistema, o ruta interna con prefijo `app-file:`. */
     val reminderSoundUri: String? = null,
     val reminderSoundName: String? = null,
+    /** Checklist propio de las notas HTML, con la codificación `[ ] texto` / `[x] texto`. */
+    val checklistContent: String = "",
 )

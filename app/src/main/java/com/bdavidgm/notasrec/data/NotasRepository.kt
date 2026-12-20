@@ -9,6 +9,7 @@ import com.bdavidgm.notasrec.data.local.NoteEntity
 import com.bdavidgm.notasrec.data.local.NoteImageEntity
 import com.bdavidgm.notasrec.data.local.NoteLinkCrossRef
 import com.bdavidgm.notasrec.data.local.NoteTagCrossRef
+import com.bdavidgm.notasrec.data.local.NoteWebPageEntity
 import com.bdavidgm.notasrec.data.local.NotasDao
 import com.bdavidgm.notasrec.data.local.TagEntity
 import kotlinx.coroutines.Dispatchers
@@ -210,6 +211,7 @@ class NotasRepository(
             File(appContext.filesDir, "note_images/$noteId").deleteRecursively()
             audios.forEach { File(it.storedPath).delete() }
             File(appContext.filesDir, "note_audio/$noteId").deleteRecursively()
+            webPageRoot(noteId).deleteRecursively()
             existing?.reminderSoundUri?.let { uri ->
                 if (ReminderSounds.isAppFile(uri)) ReminderSounds.fileOf(uri).delete()
             }
@@ -221,13 +223,345 @@ class NotasRepository(
     suspend fun deleteNoteIfEmpty(noteId: Long): Boolean {
         val note = dao.getNote(noteId) ?: return false
         if (note.title.isNotBlank() || note.content.isNotBlank()) return false
+        if (note.checklistContent.isNotBlank()) return false
         if (note.reminderAtMillis != null) return false
+        if (dao.getWebPage(noteId) != null) return false
         if (dao.getAudiosForNoteExport(noteId).isNotEmpty()) return false
         if (dao.getImagesForNoteExport(noteId).isNotEmpty()) return false
         if (dao.countTagsForNote(noteId) > 0) return false
         if (dao.getChildNoteIds(noteId).isNotEmpty()) return false
         deleteNote(noteId)
         return true
+    }
+
+    fun observeWebPage(noteId: Long): Flow<NoteWebPageEntity?> = dao.observeWebPage(noteId)
+
+    suspend fun getWebPage(noteId: Long): NoteWebPageEntity? = dao.getWebPage(noteId)
+
+    fun webPageRoot(noteId: Long): File = File(appContext.filesDir, "note_web/$noteId")
+
+    /** Crea una nota HTML con la página de [uri] (archivo suelto, ZIP o carpeta si [isTree]). */
+    suspend fun importWebPageAsNewNote(uri: Uri, isTree: Boolean, parentId: Long? = null): Long {
+        val noteId = createBlankNote(NoteKind.HTML, parentId)
+        try {
+            attachWebPage(noteId, uri, isTree)
+        } catch (t: Throwable) {
+            deleteNote(noteId)
+            throw t
+        }
+        return noteId
+    }
+
+    /**
+     * Copia la página a `note_web/<noteId>/` sustituyendo la anterior. Se prepara
+     * en una carpeta temporal para que un fallo a medias no deje la nota sin página.
+     */
+    suspend fun attachWebPage(noteId: Long, uri: Uri, isTree: Boolean): NoteWebPageEntity =
+        withContext(Dispatchers.IO) {
+            val webDir = File(appContext.filesDir, "note_web").apply { mkdirs() }
+            val staging = File(webDir, ".staging_${UUID.randomUUID()}").apply { mkdirs() }
+            try {
+                val sourceName: String
+                var preferredEntry: String? = null
+                if (isTree) {
+                    copyDocumentTree(uri, staging)
+                    val rootUri = DocumentsContract.buildDocumentUriUsingTree(
+                        uri,
+                        DocumentsContract.getTreeDocumentId(uri),
+                    )
+                    sourceName = displayName(rootUri) ?: "Página web"
+                } else {
+                    val mime = resolverMime(uri)?.lowercase()
+                    val name = webFileName(safeFileName(queryDisplayName(uri) ?: "pagina.html"), mime)
+                    sourceName = name
+                    val input = appContext.contentResolver.openInputStream(uri)
+                        ?: throw IOException("No se pudo leer el archivo.")
+                    input.use { stream ->
+                        if (isZipFileName(name)) {
+                            extractZipSafely(BufferedInputStream(stream), staging)
+                        } else {
+                            File(staging, name).outputStream().use { out -> stream.copyTo(out) }
+                            preferredEntry = name
+                        }
+                    }
+                    if (isHtmlFileName(name)) {
+                        runCatching { copySiblingsFromGrantedFolders(uri, File(staging, name)) }
+                    }
+                }
+                var entry = detectWebEntryPath(staging, preferredEntry)
+                    ?: throw IOException("No se encontró ninguna página HTML.")
+                if (isMhtmlFileName(entry)) {
+                    // Convertido a carpeta normal se puede editar y exportar; si no
+                    // se entiende el MHTML se conserva tal cual (solo lectura).
+                    val mhtml = File(staging, entry)
+                    val dir = mhtml.parentFile ?: staging
+                    val converted = runCatching { convertMhtmlToFolder(mhtml, dir) }.getOrNull()
+                    if (converted != null) {
+                        mhtml.delete()
+                        entry = File(dir, converted).relativeTo(staging).invariantSeparatorsPath
+                    }
+                }
+                val root = webPageRoot(noteId)
+                root.deleteRecursively()
+                if (!staging.renameTo(root)) {
+                    staging.copyRecursively(root, overwrite = true)
+                }
+                val isMhtml = isMhtmlFileName(entry)
+                val now = System.currentTimeMillis()
+                val page = NoteWebPageEntity(
+                    noteId = noteId,
+                    rootDir = "note_web/$noteId",
+                    entryPath = entry,
+                    sourceName = sourceName,
+                    isMhtml = isMhtml,
+                    importedAtMillis = now,
+                )
+                dao.upsertWebPage(page)
+                val note = dao.getNote(noteId)
+                if (note != null) {
+                    val title = if (note.title.isBlank()) {
+                        val head = readHead(File(root, entry))
+                        extractWebPageTitle(head, isMhtml)
+                            ?: sourceName.substringBeforeLast('.').ifBlank { sourceName }
+                    } else {
+                        note.title
+                    }
+                    dao.updateNote(note.copy(title = title, updatedAtMillis = now))
+                }
+                page
+            } finally {
+                staging.deleteRecursively()
+            }
+        }
+
+    /** Guarda la página importada tras editarla en la app; el original no se toca. */
+    suspend fun saveWebPageHtml(noteId: Long, html: String) {
+        val page = dao.getWebPage(noteId) ?: return
+        if (page.isMhtml) return
+        withContext(Dispatchers.IO) {
+            val root = File(appContext.filesDir, page.rootDir)
+            val target = resolveInside(root, page.entryPath)
+            val temp = File(target.parentFile, ".${target.name}.tmp")
+            temp.writeText(html, StandardCharsets.UTF_8)
+            if (!temp.renameTo(target)) {
+                target.writeText(html, StandardCharsets.UTF_8)
+                temp.delete()
+            }
+        }
+        touchNote(noteId)
+    }
+
+    /** ZIP con la carpeta de la página tal cual está guardada en la app. */
+    suspend fun writeWebPageZip(noteId: Long, destinationUri: Uri) {
+        withContext(Dispatchers.IO) {
+            val root = webPageRoot(noteId)
+            val out = appContext.contentResolver.openOutputStream(destinationUri)
+                ?: throw IOException("No se pudo escribir en el destino elegido.")
+            ZipOutputStream(BufferedOutputStream(out)).use { zos ->
+                root.walkTopDown().filter { it.isFile }.forEach { file ->
+                    zos.putNextEntry(ZipEntry(file.relativeTo(root).invariantSeparatorsPath))
+                    file.inputStream().use { input -> input.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+        }
+    }
+
+    /** ¿Lo que llega por "Abrir con" es una página web (HTML o MHTML) y no un .txt/.md? */
+    fun isWebPageDocument(uri: Uri): Boolean {
+        val mime = runCatching { resolverMime(uri) }.getOrNull()?.lowercase()
+        if (mime in WEB_PAGE_MIME_TYPES) return true
+        val name = runCatching { queryDisplayName(uri) }.getOrNull() ?: uri.lastPathSegment.orEmpty()
+        return isHtmlFileName(name) || isMhtmlFileName(name)
+    }
+
+    /** "Abrir con" puede entregar un nombre sin extensión; se deduce del MIME. */
+    private fun webFileName(name: String, mime: String?): String {
+        if (isWebPageFileName(name)) return name
+        val extension = when (mime) {
+            "text/html", "application/xhtml+xml" -> "html"
+            "multipart/related", "application/x-mimearchive", "message/rfc822" -> "mhtml"
+            "application/zip", "application/x-zip-compressed" -> "zip"
+            else -> "html"
+        }
+        return "$name.$extension"
+    }
+
+    private fun readHead(file: File): String =
+        runCatching {
+            file.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                val read = input.read(buffer).coerceAtLeast(0)
+                String(buffer, 0, read, StandardCharsets.UTF_8)
+            }
+        }.getOrDefault("")
+
+    /** Copia recursiva de una carpeta elegida con `OpenDocumentTree`. */
+    private fun copyDocumentTree(treeUri: Uri, dest: File) {
+        copyDocumentDir(treeUri, DocumentsContract.getTreeDocumentId(treeUri), dest)
+    }
+
+    /** Copia el contenido de la carpeta [documentId] (dentro de [treeUri]) en [dest]. */
+    private fun copyDocumentDir(treeUri: Uri, documentId: String, dest: File) {
+        val resolver = appContext.contentResolver
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+        )
+        fun walk(documentId: String, dir: File, depth: Int) {
+            if (depth > 32) return
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId)
+            resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val childId = cursor.getString(0) ?: continue
+                    val name = safeFileName(cursor.getString(1) ?: continue, fallback = "archivo")
+                    val target = resolveInside(dest, File(dir, name).relativeTo(dest).path)
+                    if (cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        target.mkdirs()
+                        walk(childId, target, depth + 1)
+                    } else {
+                        copyDocumentFile(treeUri, childId, target)
+                    }
+                }
+            }
+        }
+        dest.mkdirs()
+        walk(documentId, dest, 0)
+    }
+
+    private fun copyDocumentFile(treeUri: Uri, documentId: String, target: File) {
+        val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
+        appContext.contentResolver.openInputStream(uri)?.use { input ->
+            target.parentFile?.mkdirs()
+            target.outputStream().use { out -> input.copyTo(out) }
+        }
+    }
+
+    /** MIME del documento o null si no existe o no hay permiso para verlo. */
+    private fun documentMime(treeUri: Uri, documentId: String): String? = runCatching {
+        val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
+        appContext.contentResolver.query(
+            uri,
+            arrayOf(DocumentsContract.Document.COLUMN_MIME_TYPE),
+            null,
+            null,
+            null,
+        )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+    }.getOrNull()
+
+    /**
+     * Copia a [destDir] los hijos [names] de la carpeta [parentId] de [treeUri]
+     * (carpetas enteras o archivos). Devuelve cuántos encontró.
+     */
+    private fun copyNamedDocuments(treeUri: Uri, parentId: String, names: List<String>, destDir: File): Int {
+        var copied = 0
+        for (name in names) {
+            val childId = childDocumentId(parentId, name)
+            val mime = documentMime(treeUri, childId) ?: continue
+            val target = resolveInside(destDir, safeFileName(name, fallback = "recursos"))
+            if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                copyDocumentDir(treeUri, childId, target)
+            } else {
+                copyDocumentFile(treeUri, childId, target)
+            }
+            copied++
+        }
+        return copied
+    }
+
+    /**
+     * "Abrir con" solo da acceso al HTML. Si antes se dio permiso sobre una carpeta
+     * que contiene la página, de ahí se traen los recursos que faltan (`pagina_files/`).
+     */
+    private fun copySiblingsFromGrantedFolders(source: Uri, htmlFile: File) {
+        val missing = missingLocalResources(htmlFile)
+        if (missing.isEmpty()) return
+        val parentId = externalDocumentId(source)?.let(::parentDocumentId) ?: return
+        val destDir = htmlFile.parentFile ?: return
+        for (permission in appContext.contentResolver.persistedUriPermissions) {
+            val tree = permission.uri
+            if (!permission.isReadPermission || tree.authority != EXTERNAL_STORAGE_AUTHORITY) continue
+            val treeId = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull() ?: continue
+            if (!isDocumentInside(parentId, treeId)) continue
+            if (copyNamedDocuments(tree, parentId, missing, destDir) > 0) return
+        }
+    }
+
+    /** Id de `ExternalStorageProvider` del archivo recibido, deducido como se pueda. */
+    private fun externalDocumentId(uri: Uri): String? {
+        if (uri.authority == EXTERNAL_STORAGE_AUTHORITY) {
+            return runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+        }
+        val rawDownload = if (uri.authority == DOWNLOADS_AUTHORITY) {
+            runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+                ?.takeIf { it.startsWith("raw:") }
+                ?.removePrefix("raw:")
+        } else {
+            null
+        }
+        val path = when {
+            uri.scheme == "file" -> uri.path
+            rawDownload != null -> rawDownload
+            else -> queryDataPath(uri)
+                ?: uri.path?.substringAfter("/storage/", "")?.takeIf { it.isNotEmpty() }?.let { "/storage/$it" }
+        }
+        return path?.let(::storagePathToDocumentId)
+    }
+
+    /** Columna `_data` (ruta real), que muchos gestores de archivos aún rellenan. */
+    private fun queryDataPath(uri: Uri): String? = runCatching {
+        appContext.contentResolver.query(uri, arrayOf("_data"), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()?.takeIf { it.startsWith("/") }
+
+    /** Recursos que la página importada cita y no tiene (p. ej. `pagina_files`). */
+    suspend fun missingWebPageResources(noteId: Long): List<String> {
+        val page = dao.getWebPage(noteId) ?: return emptyList()
+        if (page.isMhtml) return emptyList()
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val entry = resolveInside(File(appContext.filesDir, page.rootDir), page.entryPath)
+                missingLocalResources(entry)
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    /**
+     * Trae los recursos que faltan desde la carpeta elegida por el usuario: la
+     * que contiene la página o directamente `pagina_files`. Si era la carpeta
+     * contenedora se recuerda el permiso para que las próximas páginas de ahí
+     * se completen solas. Devuelve los que siguen faltando.
+     */
+    suspend fun addWebPageResources(noteId: Long, treeUri: Uri): List<String> {
+        val page = dao.getWebPage(noteId) ?: return emptyList()
+        val missing = missingWebPageResources(noteId)
+        if (missing.isEmpty()) return emptyList()
+        withContext(Dispatchers.IO) {
+            val entry = resolveInside(File(appContext.filesDir, page.rootDir), page.entryPath)
+            val destDir = entry.parentFile ?: return@withContext
+            val treeId = DocumentsContract.getTreeDocumentId(treeUri)
+            val copiedFromParent = copyNamedDocuments(treeUri, treeId, missing, destDir)
+            if (copiedFromParent > 0) {
+                runCatching {
+                    appContext.contentResolver.takePersistableUriPermission(
+                        treeUri,
+                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+            } else {
+                val treeName = displayName(
+                    DocumentsContract.buildDocumentUriUsingTree(treeUri, treeId),
+                )
+                val match = missing.firstOrNull { it.equals(treeName, ignoreCase = true) }
+                if (match != null) {
+                    copyDocumentDir(treeUri, treeId, resolveInside(destDir, safeFileName(match, "recursos")))
+                }
+            }
+        }
+        touchNote(noteId)
+        return missingWebPageResources(noteId)
     }
 
     suspend fun addTagToNote(noteId: Long, rawName: String) {
@@ -307,20 +641,25 @@ class NotasRepository(
         dao.observeAudiosForNote(noteId)
 
     /** Copia un audio elegido por el usuario al almacenamiento interno de la nota. */
-    suspend fun addAudioFromUri(noteId: Long, uri: Uri): Boolean = withContext(Dispatchers.IO) {
+    suspend fun addAudioFromUri(noteId: Long, uri: Uri): Boolean = addAudioFileFromUri(noteId, uri) != null
+
+    /** Como [addAudioFromUri], pero devuelve el fichero copiado (para citarlo en el cuerpo). */
+    suspend fun addAudioFileFromUri(noteId: Long, uri: Uri): File? = withContext(Dispatchers.IO) {
         val displayName = queryDisplayName(uri)?.trim().orEmpty().ifBlank { "Audio" }
         val extension = audioExtension(displayName, resolverMime(uri))
         val dest = newAudioFile(noteId, extension)
-        val copied = appContext.contentResolver.openInputStream(uri)?.use { input ->
-            dest.outputStream().use { output -> input.copyTo(output) }
-            true
-        } ?: false
+        val copied = runCatching {
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+                true
+            } ?: false
+        }.getOrDefault(false)
         if (!copied || dest.length() == 0L) {
             dest.delete()
-            return@withContext false
+            return@withContext null
         }
         registerAudio(noteId, dest, displayName.substringBeforeLast('.').ifBlank { displayName })
-        true
+        dest
     }
 
     /** Fichero vacío donde MediaRecorder escribirá la grabación. */
@@ -358,10 +697,15 @@ class NotasRepository(
     }
 
     /** Pistas de la nota y de sus hijas, con un nombre estable dentro del ZIP. */
-    suspend fun exportAudioFiles(rootId: Long): List<NoteExportPhoto> {
+    suspend fun exportAudioFiles(rootId: Long, includeChildren: Boolean = true): List<NoteExportPhoto> {
         val out = mutableListOf<NoteExportPhoto>()
-        for (member in noteFamilyForExport(rootId)) {
-            val tracks = dao.getAudiosForNoteExport(member.note.note.id)
+        val noteIds = if (includeChildren) {
+            noteFamilyForExport(rootId).map { it.note.note.id }
+        } else {
+            listOf(rootId)
+        }
+        for (memberId in noteIds) {
+            val tracks = dao.getAudiosForNoteExport(memberId)
             for (track in tracks) {
                 val file = File(track.storedPath)
                 if (!file.isFile) continue
@@ -605,6 +949,7 @@ class NotasRepository(
         photosFolderName: String,
         photos: List<NoteExportPhoto>,
         audios: List<NoteExportPhoto> = emptyList(),
+        extraFolder: Pair<String, File>? = null,
     ) {
         withContext(Dispatchers.IO) {
             // "wt" (API 26+) trunca si el destino ya existía; sin eso un ZIP a
@@ -629,6 +974,14 @@ class NotasRepository(
                     zos.putNextEntry(ZipEntry("audios/${audio.fileName}"))
                     audio.source.inputStream().use { input -> input.copyTo(zos) }
                     zos.closeEntry()
+                }
+                extraFolder?.let { (folderName, dir) ->
+                    dir.walkTopDown().filter { it.isFile }.forEach { file ->
+                        val relative = file.relativeTo(dir).invariantSeparatorsPath
+                        zos.putNextEntry(ZipEntry("$folderName/$relative"))
+                        file.inputStream().use { input -> input.copyTo(zos) }
+                        zos.closeEntry()
+                    }
                 }
                 zos.finish()
             }
@@ -850,6 +1203,7 @@ class NotasRepository(
                 audiosJson.put(
                     JSONObject()
                         .put("path", path)
+                        .put("fileName", file.name)
                         .put("displayName", track.displayName)
                         .put("durationMillis", track.durationMillis)
                         .put("sortOrder", track.sortOrder),
@@ -857,11 +1211,35 @@ class NotasRepository(
                 imageWrites.add(path to file)
             }
             noteObj.put("audios", audiosJson)
+            if (nwt.note.checklistContent.isNotEmpty()) {
+                noteObj.put("checklistContent", nwt.note.checklistContent)
+            }
+            dao.getWebPage(nwt.note.id)?.let { page ->
+                val root = File(appContext.filesDir, page.rootDir)
+                if (File(root, page.entryPath).isFile) {
+                    val filesJson = JSONArray()
+                    root.walkTopDown().filter { it.isFile }.forEach { file ->
+                        val relative = file.relativeTo(root).invariantSeparatorsPath
+                        val path = "web/$exportId/$relative"
+                        filesJson.put(relative)
+                        imageWrites.add(path to file)
+                    }
+                    noteObj.put(
+                        "webPage",
+                        JSONObject()
+                            .put("entryPath", page.entryPath)
+                            .put("sourceName", page.sourceName)
+                            .put("isMhtml", page.isMhtml)
+                            .put("importedAtMillis", page.importedAtMillis)
+                            .put("files", filesJson),
+                    )
+                }
+            }
             notesJson.put(noteObj)
         }
 
         val manifest = JSONObject()
-            .put("schemaVersion", 1)
+            .put("schemaVersion", BACKUP_SCHEMA_VERSION)
             .put("exportedAtMillis", System.currentTimeMillis())
             .put("notes", notesJson)
 
@@ -898,7 +1276,7 @@ class NotasRepository(
             }
             val root = JSONObject(manifestFile.readText(StandardCharsets.UTF_8))
             val version = root.optInt("schemaVersion", 0)
-            if (version != 1) {
+            if (!isSupportedBackupVersion(version)) {
                 throw IOException("Formato no compatible (versión $version).")
             }
             val notesArr = root.optJSONArray("notes")
@@ -953,17 +1331,17 @@ class NotasRepository(
                 val n = item.json
                 val uid = uidMap.getValue(item.preferredUid)
                 var content = remapNoteLinkUids(item.content, uidMap)
-                val noteId = dao.insertNote(
-                    NoteEntity(
-                        id = 0,
-                        uid = uid,
-                        title = item.title,
-                        content = content,
-                        kind = item.kind,
-                        createdAtMillis = item.created,
-                        updatedAtMillis = item.updated,
-                    ),
+                val inserted = NoteEntity(
+                    id = 0,
+                    uid = uid,
+                    title = item.title,
+                    content = content,
+                    kind = item.kind,
+                    createdAtMillis = item.created,
+                    updatedAtMillis = item.updated,
+                    checklistContent = n.optString("checklistContent", ""),
                 )
+                val noteId = dao.insertNote(inserted)
                 idByUid[uid] = noteId
                 val tags = n.optJSONArray("tags")
                 if (tags != null) {
@@ -991,17 +1369,7 @@ class NotasRepository(
                         registerNoteBodyImage(noteId, dest)
                         content = content.replace(path, "file://${dest.absolutePath}")
                     }
-                    dao.updateNote(
-                        NoteEntity(
-                            id = noteId,
-                            uid = uid,
-                            title = item.title,
-                            content = content,
-                            kind = item.kind,
-                            createdAtMillis = item.created,
-                            updatedAtMillis = item.updated,
-                        ),
-                    )
+                    dao.updateNote(inserted.copy(id = noteId, content = content))
                 }
 
                 val images = n.optJSONArray("images")
@@ -1041,7 +1409,12 @@ class NotasRepository(
                         val src = resolveZipEntrySafe(stagingDir, path)
                         if (!src.isFile) continue
                         val extension = src.extension.ifBlank { "m4a" }
-                        val dest = File(dir, "${UUID.randomUUID()}.$extension")
+                        // Las notas HTML citan el audio por su nombre de fichero.
+                        val keptName = track.optString("fileName", "")
+                            .takeIf { it.isNotBlank() }
+                            ?.let { safeFileName(it, fallback = "") }
+                            ?.takeIf { it.isNotEmpty() && !File(dir, it).exists() }
+                        val dest = File(dir, keptName ?: "${UUID.randomUUID()}.$extension")
                         src.inputStream().use { inp ->
                             dest.outputStream().use { out -> inp.copyTo(out) }
                         }
@@ -1056,6 +1429,7 @@ class NotasRepository(
                         )
                     }
                 }
+                restoreImportedWebPage(stagingDir, noteId, item.preferredUid, n)
                 restoreImportedReminder(stagingDir, noteId, n)
                 syncNoteLinks(noteId, content)
                 imported++
@@ -1071,6 +1445,45 @@ class NotasRepository(
         } finally {
             stagingDir.deleteRecursively()
         }
+    }
+
+    /** Copias v2: la página importada viaja en `web/<exportId>/`. Las v1 no traen `webPage`. */
+    private suspend fun restoreImportedWebPage(
+        stagingDir: File,
+        noteId: Long,
+        exportId: String,
+        json: JSONObject,
+    ) {
+        val web = json.optJSONObject("webPage") ?: return
+        val entryPath = web.optString("entryPath", "")
+        val files = web.optJSONArray("files") ?: return
+        if (entryPath.isBlank()) return
+        val root = webPageRoot(noteId)
+        root.deleteRecursively()
+        root.mkdirs()
+        for (i in 0 until files.length()) {
+            val relative = files.optString(i, "")
+            if (relative.isBlank()) continue
+            val src = resolveZipEntrySafe(stagingDir, "web/$exportId/$relative")
+            if (!src.isFile) continue
+            val dest = resolveInside(root, relative)
+            dest.parentFile?.mkdirs()
+            src.inputStream().use { input -> dest.outputStream().use { out -> input.copyTo(out) } }
+        }
+        if (!File(root, entryPath).isFile) {
+            root.deleteRecursively()
+            return
+        }
+        dao.upsertWebPage(
+            NoteWebPageEntity(
+                noteId = noteId,
+                rootDir = "note_web/$noteId",
+                entryPath = entryPath,
+                sourceName = web.optString("sourceName", entryPath),
+                isMhtml = web.optBoolean("isMhtml", isMhtmlFileName(entryPath)),
+                importedAtMillis = web.optLong("importedAtMillis", System.currentTimeMillis()),
+            ),
+        )
     }
 
     private suspend fun restoreImportedReminder(stagingDir: File, noteId: Long, json: JSONObject) {
@@ -1118,6 +1531,16 @@ class NotasRepository(
     }
 
     companion object {
+        private val WEB_PAGE_MIME_TYPES = setOf(
+            "text/html",
+            "application/xhtml+xml",
+            "multipart/related",
+            "application/x-mimearchive",
+        )
+
+        private const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
+        private const val DOWNLOADS_AUTHORITY = "com.android.providers.downloads.documents"
+
         private val AUDIO_EXTENSIONS = setOf(
             "mp3", "m4a", "aac", "ogg", "wav", "3gp", "opus", "flac", "mp4", "amr",
         )

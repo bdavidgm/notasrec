@@ -6,6 +6,8 @@ import java.io.File
 enum class NoteExportFormat(val extension: String, val mimeType: String) {
     TXT(extension = "txt", mimeType = "text/plain"),
     MD(extension = "md", mimeType = "text/markdown"),
+    /** Solo para el nombre y el MIME del .html de una nota HTML; el documento lo arma [buildHtmlNoteDocument]. */
+    HTML(extension = "html", mimeType = "text/html"),
 }
 
 /** Foto del cuerpo que acompaña al documento exportado. */
@@ -110,7 +112,7 @@ fun buildNoteExportDocument(
 ): String {
     val displayTitle = title.ifBlank { "Sin título" }
     val titleLine = when (format) {
-        NoteExportFormat.MD -> "# $displayTitle"
+        NoteExportFormat.MD, NoteExportFormat.HTML -> "# $displayTitle"
         NoteExportFormat.TXT -> displayTitle
     }
     val dateLine = noteTimestampLabel(createdAtMillis, updatedAtMillis)
@@ -118,6 +120,7 @@ fun buildNoteExportDocument(
         NoteKind.CHECKLIST -> "Tipo: checklist"
         NoteKind.AUDIO -> "Tipo: audio"
         NoteKind.TEXT -> "Tipo: texto"
+        NoteKind.HTML -> "Tipo: html"
     }
     val tagsLine = tagNames
         .map { it.trim() }

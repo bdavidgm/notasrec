@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.VolumeUp
@@ -173,4 +174,5 @@ private fun kindIconAndDescription(kind: NoteKind): Pair<ImageVector, Int> =
         NoteKind.CHECKLIST -> Icons.Filled.CheckBox to R.string.cd_checklist_note
         NoteKind.AUDIO -> Icons.Filled.Mic to R.string.cd_audio_note
         NoteKind.TEXT -> Icons.AutoMirrored.Filled.Notes to R.string.cd_text_note
+        NoteKind.HTML -> Icons.Filled.Language to R.string.cd_html_note
     }

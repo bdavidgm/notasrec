@@ -79,10 +79,15 @@ fun NotasNavHost(
 
     LaunchedEffect(pendingOpenDocumentUri) {
         val uri = pendingOpenDocumentUri ?: return@LaunchedEffect
-        homeViewModel.openDocumentAsNote(uri) { noteId ->
+        val openNote: (Long) -> Unit = { noteId ->
             navController.navigate("detail/$noteId") {
                 launchSingleTop = true
             }
+        }
+        if (repository.isWebPageDocument(uri)) {
+            homeViewModel.importWebPage(uri, isTree = false, onOpened = openNote)
+        } else {
+            homeViewModel.openDocumentAsNote(uri, openNote)
         }
         onOpenDocumentConsumed(uri)
     }

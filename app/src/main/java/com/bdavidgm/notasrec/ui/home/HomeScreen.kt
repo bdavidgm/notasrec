@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Menu
@@ -85,6 +86,7 @@ import com.bdavidgm.notasrec.R
 import com.bdavidgm.notasrec.data.NoteKind
 import com.bdavidgm.notasrec.ui.components.CelesteFab
 import com.bdavidgm.notasrec.ui.components.NotasScaffold
+import com.bdavidgm.notasrec.ui.detail.WEB_PAGE_MIME_TYPES
 import com.bdavidgm.notasrec.ui.theme.Celeste
 import com.bdavidgm.notasrec.ui.theme.CelesteClaro
 import com.bdavidgm.notasrec.ui.theme.CelesteOscuro
@@ -122,6 +124,52 @@ fun HomeScreen(
         }
     }
 
+    val importWebFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) viewModel.importWebPage(uri, isTree = false, onOpened = onOpenNote)
+    }
+
+    val importWebFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) viewModel.importWebPage(uri, isTree = true, onOpened = onOpenNote)
+    }
+
+    var showImportWebDialog by remember { mutableStateOf(false) }
+    if (showImportWebDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportWebDialog = false },
+            title = { Text(stringResource(R.string.dialog_import_web_page_title)) },
+            text = { Text(stringResource(R.string.dialog_import_web_page_message)) },
+            confirmButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            showImportWebDialog = false
+                            runCatching { importWebFileLauncher.launch(WEB_PAGE_MIME_TYPES) }
+                        },
+                    ) {
+                        Text(stringResource(R.string.action_import_web_file))
+                    }
+                    TextButton(
+                        onClick = {
+                            showImportWebDialog = false
+                            runCatching { importWebFolderLauncher.launch(null) }
+                        },
+                    ) {
+                        Text(stringResource(R.string.action_import_web_folder))
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportWebDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+
     LaunchedEffect(Unit) {
         viewModel.backupFeedback.collect { feedback ->
             val msg = when (feedback) {
@@ -136,6 +184,8 @@ fun HomeScreen(
                     context.getString(R.string.snackbar_open_document_ok)
                 BackupFeedback.OpenDocumentFail ->
                     context.getString(R.string.snackbar_open_document_error)
+                BackupFeedback.WebImportFail ->
+                    context.getString(R.string.snackbar_web_import_error)
             }
             snackbarHostState.showSnackbar(msg)
         }
@@ -232,6 +282,13 @@ fun HomeScreen(
                         },
                     )
                     DropdownMenuItem(
+                        text = { Text(stringResource(R.string.menu_open_html)) },
+                        onClick = {
+                            overflowOpen = false
+                            showImportWebDialog = true
+                        },
+                    )
+                    DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_export)) },
                         onClick = {
                             overflowOpen = false
@@ -274,6 +331,10 @@ fun HomeScreen(
                     onCreateAudioNote = {
                         addMenuOpen = false
                         viewModel.createNote(NoteKind.AUDIO, onOpenNoteStable)
+                    },
+                    onCreateHtmlNote = {
+                        addMenuOpen = false
+                        viewModel.createNote(NoteKind.HTML, onOpenNoteStable)
                     },
                 )
             }
@@ -323,6 +384,7 @@ private fun NewNoteSpeedDial(
     onCreateTextNote: () -> Unit,
     onCreateChecklist: () -> Unit,
     onCreateAudioNote: () -> Unit,
+    onCreateHtmlNote: () -> Unit,
 ) {
     Column(
         horizontalAlignment = Alignment.End,
@@ -337,6 +399,12 @@ private fun NewNoteSpeedDial(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                NoteTypeFab(
+                    label = stringResource(R.string.fab_new_html_note),
+                    icon = Icons.Filled.Language,
+                    contentDescription = stringResource(R.string.cd_new_html_note),
+                    onClick = onCreateHtmlNote,
+                )
                 NoteTypeFab(
                     label = stringResource(R.string.fab_new_audio_note),
                     icon = Icons.Filled.Mic,
@@ -556,6 +624,16 @@ private fun NoteListItem(
                             .size(18.dp),
                     )
                 }
+                if (item.html) {
+                    Icon(
+                        imageVector = Icons.Filled.Language,
+                        contentDescription = stringResource(R.string.cd_html_note),
+                        tint = CelesteOscuro,
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .size(18.dp),
+                    )
+                }
                 if (item.hasReminder) {
                     Icon(
                         imageVector = Icons.Filled.Notifications,
@@ -675,6 +753,20 @@ private fun NoteListItem(
                             onClick = {
                                 childMenuOpen = false
                                 onCreateChild(noteId, NoteKind.AUDIO)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.fab_new_html_note)) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Language,
+                                    contentDescription = null,
+                                )
+                            },
+                            colors = itemColors,
+                            onClick = {
+                                childMenuOpen = false
+                                onCreateChild(noteId, NoteKind.HTML)
                             },
                         )
                     }

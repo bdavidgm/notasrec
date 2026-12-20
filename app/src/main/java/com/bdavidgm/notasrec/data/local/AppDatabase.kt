@@ -16,9 +16,10 @@ import java.util.UUID
         NoteImageEntity::class,
         NoteLinkCrossRef::class,
         NoteAudioEntity::class,
+        NoteWebPageEntity::class,
     ],
-    version = 6,
-    exportSchema = false,
+    version = 7,
+    exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
 
@@ -123,6 +124,34 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Checklist de las notas HTML y páginas web importadas. No toca lo que ya existía. */
+        internal val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE notes ADD COLUMN checklistContent TEXT NOT NULL DEFAULT ''",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `note_web_pages` (
+                        `noteId` INTEGER NOT NULL,
+                        `rootDir` TEXT NOT NULL,
+                        `entryPath` TEXT NOT NULL,
+                        `sourceName` TEXT NOT NULL,
+                        `isMhtml` INTEGER NOT NULL,
+                        `importedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`noteId`),
+                        FOREIGN KEY(`noteId`) REFERENCES `notes`(`id`)
+                            ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
+        internal val ALL_MIGRATIONS: Array<Migration> by lazy {
+            arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -130,7 +159,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "notas.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(*ALL_MIGRATIONS)
                     .build()
                     .also { INSTANCE = it }
             }

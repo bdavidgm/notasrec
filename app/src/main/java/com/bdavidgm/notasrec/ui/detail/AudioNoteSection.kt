@@ -1,6 +1,7 @@
 package com.bdavidgm.notasrec.ui.detail
 
 import android.Manifest
+import android.content.Context
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
@@ -91,7 +92,7 @@ private fun DraftTitleField(viewModel: DetailViewModel) {
 }
 
 @Composable
-private fun AudioTrackList(
+internal fun AudioTrackList(
     viewModel: DetailViewModel,
     isEditing: Boolean,
 ) {
@@ -140,21 +141,7 @@ private fun AudioTrackList(
         message = null
         scope.launch {
             val file = viewModel.newAudioRecordingFile()
-            val created = runCatching {
-                val mediaRecorder = if (Build.VERSION.SDK_INT >= 31) {
-                    MediaRecorder(context)
-                } else {
-                    @Suppress("DEPRECATION")
-                    MediaRecorder()
-                }
-                mediaRecorder.setAudioSource(MediaRecorder.AudioSource.MIC)
-                mediaRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                mediaRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                mediaRecorder.setOutputFile(file.absolutePath)
-                mediaRecorder.prepare()
-                mediaRecorder.start()
-                mediaRecorder
-            }
+            val created = runCatching { startAudioRecorder(context, file) }
             val active = created.getOrElse {
                 file.delete()
                 message = recordError
@@ -296,7 +283,7 @@ private fun AudioTrackRow(
 }
 
 @Composable
-private fun RenameAudioDialog(
+internal fun RenameAudioDialog(
     initialName: String,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
@@ -344,7 +331,7 @@ private fun RenameAudioDialog(
     )
 }
 
-private fun formatAudioDuration(millis: Long): String {
+internal fun formatAudioDuration(millis: Long): String {
     if (millis <= 0L) return ""
     val totalSeconds = millis / 1000
     val minutes = totalSeconds / 60
@@ -352,7 +339,29 @@ private fun formatAudioDuration(millis: Long): String {
     return "%d:%02d".format(minutes, seconds)
 }
 
-private class RecordingSession {
+/** Graba en AAC/M4A desde el micrófono; lanza si el dispositivo lo rechaza. */
+internal fun startAudioRecorder(context: Context, file: File): MediaRecorder {
+    val mediaRecorder = if (Build.VERSION.SDK_INT >= 31) {
+        MediaRecorder(context)
+    } else {
+        @Suppress("DEPRECATION")
+        MediaRecorder()
+    }
+    try {
+        mediaRecorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+        mediaRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+        mediaRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+        mediaRecorder.setOutputFile(file.absolutePath)
+        mediaRecorder.prepare()
+        mediaRecorder.start()
+    } catch (e: Exception) {
+        mediaRecorder.release()
+        throw e
+    }
+    return mediaRecorder
+}
+
+internal class RecordingSession {
     var recorder: MediaRecorder? = null
     var file: File? = null
 
@@ -369,7 +378,7 @@ private class RecordingSession {
     }
 }
 
-private class AudioPlayback {
+internal class AudioPlayback {
     var playingId by mutableStateOf<Long?>(null)
         private set
 

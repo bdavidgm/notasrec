@@ -17,7 +17,7 @@ data class ParsedNoteDocument(
 private val signatureRegex =
     Regex("""^(Creada|Última edición):\s*(.+)$""", RegexOption.IGNORE_CASE)
 private val kindLineRegex =
-    Regex("""^Tipo:\s*(checklist|texto|audio)\s*$""", RegexOption.IGNORE_CASE)
+    Regex("""^Tipo:\s*(checklist|texto|audio|html)\s*$""", RegexOption.IGNORE_CASE)
 private val childMarkerRegex = Regex("""(?m)^--- nota-hija (\d+) ---\s*$""")
 private val dateFormat = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
 
@@ -132,6 +132,7 @@ private fun parseNoteSection(text: String, fallbackTitle: String?): ParsedNoteDo
             kind = when (kindMatch.groupValues[1].lowercase()) {
                 "checklist" -> NoteKind.CHECKLIST
                 "audio" -> NoteKind.AUDIO
+                "html" -> NoteKind.HTML
                 else -> NoteKind.TEXT
             }
             kindExplicit = true

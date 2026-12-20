@@ -1,6 +1,8 @@
 package com.bdavidgm.notasrec
 
+import com.bdavidgm.notasrec.data.BACKUP_SCHEMA_VERSION
 import com.bdavidgm.notasrec.data.NoteKind
+import com.bdavidgm.notasrec.data.isSupportedBackupVersion
 import com.bdavidgm.notasrec.data.resolveImportedParents
 import com.bdavidgm.notasrec.ui.util.FamilyExportNote
 import com.bdavidgm.notasrec.ui.util.NoteExportFormat
@@ -10,6 +12,7 @@ import com.bdavidgm.notasrec.ui.util.parseChecklist
 import com.bdavidgm.notasrec.ui.util.parseImportedNoteDocument
 import com.bdavidgm.notasrec.ui.util.ChecklistLine
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -93,6 +96,37 @@ class NoteTransferTest {
             ),
         )
         assertEquals(listOf(11L to 10L), links)
+    }
+
+    @Test
+    fun htmlNoteKeepsKindInTxtAndMdExports() {
+        for (format in listOf(NoteExportFormat.TXT, NoteExportFormat.MD)) {
+            val document = buildFamilyExportDocument(
+                notes = listOf(familyNote("Receta", "**Mezclar**", NoteKind.HTML, depth = 0)),
+                format = format,
+            )
+            assertTrue(document.contains("Tipo: html"))
+            val parsed = parseImportedNoteDocument(document, fallbackTitle = null)
+            assertEquals(NoteKind.HTML, parsed.kind)
+            assertEquals("Receta", parsed.title)
+            assertTrue(parsed.content.contains("**Mezclar**"))
+        }
+    }
+
+    @Test
+    fun previousBackupVersionsAreStillAccepted() {
+        assertTrue(isSupportedBackupVersion(1))
+        assertTrue(isSupportedBackupVersion(BACKUP_SCHEMA_VERSION))
+        assertEquals(2, BACKUP_SCHEMA_VERSION)
+        assertFalse(isSupportedBackupVersion(0))
+        assertFalse(isSupportedBackupVersion(BACKUP_SCHEMA_VERSION + 1))
+    }
+
+    @Test
+    fun unknownStoredKindFallsBackToText() {
+        assertEquals(NoteKind.HTML, NoteKind.fromStored("HTML"))
+        assertEquals(NoteKind.TEXT, NoteKind.fromStored("FUTURO"))
+        assertEquals(NoteKind.TEXT, NoteKind.fromStored(null))
     }
 
     private fun familyNote(

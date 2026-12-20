@@ -79,6 +79,7 @@ internal fun List<NoteTagJoinRow>.toNoteWithTagsList(): List<NoteWithTags> {
                 reminderWithSound = r0.reminderWithSound,
                 reminderSoundUri = r0.reminderSoundUri,
                 reminderSoundName = r0.reminderSoundName,
+                checklistContent = r0.checklistContent,
             )
             val tags = rows.mapNotNull { r ->
                 if (r.tagId < 0L) return@mapNotNull null

@@ -4,6 +4,8 @@ enum class NoteKind {
     TEXT,
     CHECKLIST,
     AUDIO,
+    /** Cuerpo Markdown mostrado como HTML, con checklist, audios y página web importada opcionales. */
+    HTML,
     ;
 
     companion object {

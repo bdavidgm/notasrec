@@ -41,6 +41,7 @@ interface NotasDao {
                n.createdAtMillis AS createdAtMillis, n.updatedAtMillis AS updatedAtMillis,
                n.reminderAtMillis AS reminderAtMillis, n.reminderWithSound AS reminderWithSound,
                n.reminderSoundUri AS reminderSoundUri, n.reminderSoundName AS reminderSoundName,
+               n.checklistContent AS checklistContent,
                IFNULL(t.id, -1) AS tagId, IFNULL(t.name, '') AS tagName
         FROM notes n
         LEFT JOIN note_tags nt ON n.id = nt.noteId
@@ -162,6 +163,7 @@ interface NotasDao {
                n.createdAtMillis AS createdAtMillis, n.updatedAtMillis AS updatedAtMillis,
                n.reminderAtMillis AS reminderAtMillis, n.reminderWithSound AS reminderWithSound,
                n.reminderSoundUri AS reminderSoundUri, n.reminderSoundName AS reminderSoundName,
+               n.checklistContent AS checklistContent,
                IFNULL(t.id, -1) AS tagId, IFNULL(t.name, '') AS tagName
         FROM notes n
         LEFT JOIN note_tags nt ON n.id = nt.noteId
@@ -194,4 +196,16 @@ interface NotasDao {
 
     @Query("DELETE FROM note_audios WHERE id = :id")
     suspend fun deleteAudioById(id: Long): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWebPage(page: NoteWebPageEntity)
+
+    @Query("SELECT * FROM note_web_pages WHERE noteId = :noteId LIMIT 1")
+    suspend fun getWebPage(noteId: Long): NoteWebPageEntity?
+
+    @Query("SELECT * FROM note_web_pages WHERE noteId = :noteId LIMIT 1")
+    fun observeWebPage(noteId: Long): Flow<NoteWebPageEntity?>
+
+    @Query("DELETE FROM note_web_pages WHERE noteId = :noteId")
+    suspend fun deleteWebPage(noteId: Long): Int
 }

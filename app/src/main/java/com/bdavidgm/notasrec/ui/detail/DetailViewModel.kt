@@ -7,8 +7,16 @@ import androidx.lifecycle.viewModelScope
 import com.bdavidgm.notasrec.data.NoteKind
 import com.bdavidgm.notasrec.data.NotasRepository
 import com.bdavidgm.notasrec.data.NoteWithTags
+import com.bdavidgm.notasrec.data.local.NoteWebPageEntity
 import com.bdavidgm.notasrec.ui.util.FamilyExportNote
+import com.bdavidgm.notasrec.ui.util.HtmlNoteAudio
 import com.bdavidgm.notasrec.ui.util.NoteExportFormat
+import com.bdavidgm.notasrec.ui.util.NoteExportPhoto
+import com.bdavidgm.notasrec.ui.util.audioFileNamesIn
+import com.bdavidgm.notasrec.ui.util.buildHtmlNoteDocument
+import com.bdavidgm.notasrec.ui.util.htmlBlocksAsPlainMarkdown
+import com.bdavidgm.notasrec.ui.util.relocateBodyPhotos
+import com.bdavidgm.notasrec.ui.util.stripInternalNoteLinks
 import com.bdavidgm.notasrec.ui.util.buildFamilyExportDocument
 import com.bdavidgm.notasrec.ui.util.buildFamilyExportPackage
 import com.bdavidgm.notasrec.ui.util.checklistAsExportText
@@ -32,6 +40,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -54,6 +63,15 @@ sealed interface NotePhotoFeedback {
 sealed interface NoteLinkFeedback {
     data object Missing : NoteLinkFeedback
 }
+
+sealed interface NoteWebFeedback {
+    data object SaveFail : NoteWebFeedback
+    data object ResourcesNotFound : NoteWebFeedback
+}
+
+data class WebPageState(val page: NoteWebPageEntity?)
+
+private const val ZIP_AUDIO_FOLDER = "audios"
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 class DetailViewModel(
@@ -84,6 +102,20 @@ class DetailViewModel(
 
     val audioTracks = repository.observeAudios(noteId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Null mientras se consulta; luego dice si la nota HTML es una página importada. */
+    val webPageState: StateFlow<WebPageState?> = repository.observeWebPage(noteId)
+        .map { WebPageState(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** Sube cada vez que se guarda la página editada, para recargar el visor. */
+    private val _webPageRevision = MutableStateFlow(0)
+    val webPageRevision: StateFlow<Int> = _webPageRevision.asStateFlow()
+
+    private val _webFeedback = Channel<NoteWebFeedback>(Channel.BUFFERED)
+    val webFeedback = _webFeedback.receiveAsFlow()
+
+    val id: Long get() = noteId
 
     private val _navigateToNote = Channel<Long>(Channel.BUFFERED)
     val navigateToNote = _navigateToNote.receiveAsFlow()
@@ -122,6 +154,45 @@ class DetailViewModel(
         if (!_isEditing.value) {
             _draftTitle.value = note.note.title
             _draftContent.value = note.note.content
+        }
+    }
+
+    /** Carpetas o archivos que la página importada cita y no se pudieron copiar. */
+    private val _missingWebResources = MutableStateFlow<List<String>>(emptyList())
+    val missingWebResources: StateFlow<List<String>> = _missingWebResources.asStateFlow()
+
+    fun refreshMissingWebResources() {
+        viewModelScope.launch {
+            _missingWebResources.value = repository.missingWebPageResources(noteId)
+        }
+    }
+
+    /** Copia a la nota los recursos que faltan desde la carpeta elegida. */
+    fun addWebPageResources(treeUri: Uri) {
+        viewModelScope.launch {
+            val before = _missingWebResources.value
+            try {
+                val remaining = repository.addWebPageResources(noteId, treeUri)
+                _missingWebResources.value = remaining
+                _webPageRevision.value++
+                if (remaining == before) _webFeedback.send(NoteWebFeedback.ResourcesNotFound)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _webFeedback.send(NoteWebFeedback.ResourcesNotFound)
+            }
+        }
+    }
+
+    /** HTML de la página importada tal como quedó en el editor web. */
+    fun saveWebPageHtml(html: String) {
+        viewModelScope.launch {
+            try {
+                repository.saveWebPageHtml(noteId, html)
+                _webPageRevision.value++
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _webFeedback.send(NoteWebFeedback.SaveFail)
+            }
         }
     }
 
@@ -189,13 +260,16 @@ class DetailViewModel(
     fun currentSharingBody(): String {
         syncDraftContentFromEditor()
         val raw = _draftContent.value
-        val kind = noteWithTags.value?.note?.kind
-        return if (NoteKind.fromStored(kind) == NoteKind.CHECKLIST) {
-            checklistAsExportText(raw)
-        } else {
-            raw
+        return when (NoteKind.fromStored(noteWithTags.value?.note?.kind)) {
+            NoteKind.CHECKLIST -> checklistAsExportText(raw)
+            NoteKind.HTML -> htmlBlocksAsPlainMarkdown(raw, ::audioTitle)
+            else -> raw
         }
     }
+
+    /** Nombre visible de un audio citado en el cuerpo de una nota HTML. */
+    fun audioTitle(fileName: String): String =
+        audioTracks.value.firstOrNull { File(it.storedPath).name == fileName }?.displayName ?: "Audio"
 
     fun currentBodyText(): String {
         syncDraftContentFromEditor()
@@ -322,12 +396,28 @@ class DetailViewModel(
         repository.registerAudioRecording(noteId, file)
     }
 
+    /** Audio elegido para incrustarlo en el cuerpo; devuelve el nombre del fichero. */
+    suspend fun addBodyAudioFromUri(uri: Uri): String? =
+        repository.addAudioFileFromUri(noteId, uri)?.name
+
+    /** Grabación para incrustar en el cuerpo; null si salió vacía. */
+    suspend fun registerBodyAudioRecording(file: File): String? {
+        repository.registerAudioRecording(noteId, file)
+        return file.name.takeIf { file.isFile }
+    }
+
     suspend fun discardAudioFile(file: File) {
         repository.discardAudioFile(file)
     }
 
     fun deleteAudioTrack(trackId: Long) {
         viewModelScope.launch { repository.deleteAudioTrack(trackId) }
+    }
+
+    /** Audio quitado del cuerpo de una nota HTML: fuera de la tabla y del disco. */
+    fun removeBodyAudio(fileName: String) {
+        val track = audioTracks.value.firstOrNull { File(it.storedPath).name == fileName } ?: return
+        deleteAudioTrack(track.id)
     }
 
     fun renameAudioTrack(trackId: Long, displayName: String) {
@@ -406,10 +496,10 @@ class DetailViewModel(
         viewModelScope.launch {
             runExport {
                 val notes = familyExportNotes().map { note ->
-                    val body = if (note.kind == NoteKind.CHECKLIST) {
-                        checklistAsExportText(note.content)
-                    } else {
-                        note.content
+                    val body = when (note.kind) {
+                        NoteKind.CHECKLIST -> checklistAsExportText(note.content)
+                        NoteKind.HTML -> htmlBlocksAsPlainMarkdown(note.content, ::audioTitle)
+                        else -> note.content
                     }
                     note.copy(content = ensurePureMarkdown(body))
                 }
@@ -478,6 +568,82 @@ class DetailViewModel(
         }
     }
 
+    /** ¿El HTML exportado necesita ZIP (fotos, audios o página importada con sus archivos)? */
+    suspend fun htmlExportNeedsZip(): Boolean {
+        syncDraftContentFromEditor()
+        return hasExportablePhotos(_draftContent.value) ||
+            audioFileNamesIn(_draftContent.value).isNotEmpty() ||
+            repository.getWebPage(noteId) != null
+    }
+
+    /** Nota HTML como un único .html (sin archivos que la acompañen). */
+    fun exportNoteAsHtml(destinationUri: Uri) {
+        viewModelScope.launch {
+            runExport {
+                repository.writeTextExport(destinationUri, buildHtmlExport().document)
+            }
+        }
+    }
+
+    /**
+     * Nota HTML en un ZIP: index.html con sus fotos y audios. Una página
+     * importada sale tal como está guardada en la app (con las ediciones).
+     */
+    fun exportNoteAsHtmlZip(destinationUri: Uri) {
+        viewModelScope.launch {
+            runExport {
+                if (repository.getWebPage(noteId) != null) {
+                    repository.writeWebPageZip(noteId, destinationUri)
+                    return@runExport
+                }
+                val packaged = buildHtmlExport()
+                repository.writeNoteExportZip(
+                    destinationUri = destinationUri,
+                    documentName = "index.html",
+                    document = packaged.document,
+                    photosFolderName = ZIP_PHOTOS_FOLDER,
+                    photos = packaged.photos,
+                    audios = packaged.audios,
+                )
+            }
+        }
+    }
+
+    private data class HtmlExport(
+        val document: String,
+        val photos: List<NoteExportPhoto>,
+        val audios: List<NoteExportPhoto>,
+    )
+
+    private suspend fun buildHtmlExport(): HtmlExport {
+        syncDraftContentFromEditor()
+        if (_isEditing.value) {
+            repository.persistDraftIfChanged(
+                noteId = noteId,
+                title = _draftTitle.value,
+                content = _draftContent.value,
+            )
+        }
+        val body = relocateBodyPhotos(stripInternalNoteLinks(_draftContent.value), ZIP_PHOTOS_FOLDER)
+        val tracks = repository.observeAudios(noteId).first()
+        val cited = audioFileNamesIn(body.content).toSet()
+        val audioFiles = repository.exportAudioFiles(noteId, includeChildren = false)
+            .filter { it.source.name in cited }
+        val document = buildHtmlNoteDocument(
+            title = _draftTitle.value,
+            markdown = body.content,
+            resolveAudio = { fileName ->
+                val file = audioFiles.firstOrNull { it.source.name == fileName } ?: return@buildHtmlNoteDocument null
+                val track = tracks.firstOrNull { File(it.storedPath).name == fileName }
+                HtmlNoteAudio(
+                    src = "$ZIP_AUDIO_FOLDER/${file.fileName}",
+                    title = track?.displayName ?: file.fileName,
+                )
+            },
+        )
+        return HtmlExport(document = document, photos = body.photos, audios = audioFiles)
+    }
+
     private suspend fun runExport(block: suspend () -> Unit) {
         try {
             block()
@@ -506,11 +672,12 @@ class DetailViewModel(
         return repository.noteFamilyForExport(noteId).map { member ->
             val note = member.note.note
             val isOpenNote = note.id == noteId
+            val body = if (isOpenNote) _draftContent.value else note.content
             FamilyExportNote(
                 title = if (isOpenNote) _draftTitle.value else note.title,
                 createdAtMillis = note.createdAtMillis,
                 updatedAtMillis = note.updatedAtMillis,
-                content = if (isOpenNote) _draftContent.value else note.content,
+                content = body,
                 tagNames = member.note.tags.map { it.name },
                 kind = NoteKind.fromStored(note.kind),
                 depth = member.depth,
