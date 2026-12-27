@@ -113,6 +113,7 @@ import com.bdavidgm.notasrec.ui.util.NOTE_LINK_BOUNDARY
 import com.bdavidgm.notasrec.ui.util.audioBlockMarkdown
 import com.bdavidgm.notasrec.ui.util.videoBlockMarkdown
 import com.bdavidgm.notasrec.ui.util.checklistBlockMarkdown
+import com.bdavidgm.notasrec.ui.util.collapseInlineCodeLines
 import com.bdavidgm.notasrec.ui.util.ensurePureMarkdown
 import com.bdavidgm.notasrec.ui.util.splitHtmlNoteSegments
 import com.bdavidgm.notasrec.ui.util.ensureRichLinkBoundaries
@@ -344,7 +345,7 @@ private fun protectCodeFences(markdown: String): String {
 }
 
 private fun prepareEditorMarkdown(markdown: String): String =
-    protectBlockQuotes(protectInlineCodeLines(protectCodeFences(markdown)))
+    protectBlockQuotes(protectInlineCodeLines(protectCodeFences(collapseInlineCodeLines(markdown))))
 
 /** Una línea entera `` `texto` `` entra al editor como código en línea de varias líneas. */
 private fun protectInlineCodeLines(markdown: String): String =
@@ -394,7 +395,9 @@ private fun normalizeInlineCodeMarkers(markdown: String): String =
             if (!line.startsWith(INLINE_CODE_MARKER)) {
                 line
             } else {
-                val content = line.removePrefix(INLINE_CODE_MARKER)
+                // El serializador ya envuelve en comillas cada tramo con estilo de
+                // código; aquí se quitan para envolver la línea una sola vez.
+                val content = line.removePrefix(INLINE_CODE_MARKER).replace("`", "")
                 if (content.isEmpty()) "`\u200b`" else "`$content`"
             }
         }
@@ -499,6 +502,33 @@ private fun isInInlineCodeParagraph(text: AnnotatedString, cursor: Int): Boolean
 
 private fun inlineCodeContentStart(paragraphStart: Int): Int =
     paragraphStart + INLINE_CODE_MARKER.length
+
+/**
+ * El parser de Markdown crea `código` con el relleno de rc10, que se monta entre
+ * líneas. Se cambia por [inlineCodeStyle]; hay que quitarlo antes porque
+ * addRichSpan no sustituye un estilo de la misma clase.
+ */
+private fun compactParsedInlineCode(state: RichTextState) {
+    val length = state.annotatedString.length
+    val ranges = mutableListOf<TextRange>()
+    var start = -1
+    for (index in 0..length) {
+        val style = if (index < length) state.getRichSpanStyle(TextRange(index + 1)) else null
+        val parsed = style is RichSpanStyle.Code && style != inlineCodeStyle
+        if (parsed && start < 0) start = index
+        if (!parsed && start >= 0) {
+            ranges += TextRange(start, index)
+            start = -1
+        }
+    }
+    if (ranges.isEmpty()) return
+    val previousSelection = state.selection
+    ranges.forEach { range ->
+        state.removeRichSpan(RichSpanStyle.Code(), range)
+        state.addRichSpan(inlineCodeStyle, range)
+    }
+    state.selection = previousSelection
+}
 
 private fun renderInlineCode(state: RichTextState) {
     val previousSelection = state.selection
@@ -1280,6 +1310,7 @@ private fun BodyTextBlock(
             // párrafo siguiente (#709). Un límite invisible de estilo normal
             // elimina la ambigüedad también en enlaces guardados anteriormente.
             setMarkdown(ensureRichLinkBoundaries(prepareEditorMarkdown(initialMarkdown)))
+            compactParsedInlineCode(this)
             renderBlockQuotes(this)
             renderCodeBlocks(this)
             renderInlineCode(this)
@@ -1313,6 +1344,7 @@ private fun BodyTextBlock(
                 },
                 replace = { markdown, cursor ->
                     state.setMarkdown(ensureRichLinkBoundaries(prepareEditorMarkdown(markdown)))
+                    compactParsedInlineCode(state)
                     renderBlockQuotes(state)
                     renderCodeBlocks(state)
                     renderInlineCode(state)
@@ -1669,7 +1701,12 @@ private fun ReadOnlyTextBlock(markdown: String) {
 
 @Composable
 private fun RichMarkdownText(markdown: String) {
-    val state = remember(markdown) { RichTextState().apply { setMarkdown(markdown) } }
+    val state = remember(markdown) {
+        RichTextState().apply {
+            setMarkdown(collapseInlineCodeLines(markdown))
+            compactParsedInlineCode(this)
+        }
+    }
     RichText(
         state = state,
         modifier = Modifier.fillMaxWidth(),

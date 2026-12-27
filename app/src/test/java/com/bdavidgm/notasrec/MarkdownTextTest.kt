@@ -1,5 +1,6 @@
 package com.bdavidgm.notasrec
 
+import com.bdavidgm.notasrec.ui.util.collapseInlineCodeLines
 import com.bdavidgm.notasrec.ui.util.ensurePureMarkdown
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,5 +28,19 @@ class MarkdownTextTest {
     @Test
     fun matchingIsCaseInsensitive() {
         assertEquals("\n", ensurePureMarkdown("<BR/>\n"))
+    }
+
+    @Test
+    fun doubledInlineCodeLinesCollapseToOneLayer() {
+        assertEquals(
+            "`uno`\n`dos`\ntexto",
+            collapseInlineCodeLines("``uno``\n```dos```\ntexto"),
+        )
+    }
+
+    @Test
+    fun inlineCodeCollapseKeepsFencesAndMixedLines() {
+        val input = "```kotlin\n``dentro``\n```\n`a` y `b`\n`ok`\n``a`b``"
+        assertEquals(input, collapseInlineCodeLines(input))
     }
 }

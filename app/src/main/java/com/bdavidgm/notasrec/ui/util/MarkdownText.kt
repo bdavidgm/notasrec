@@ -22,3 +22,27 @@ fun ensurePureMarkdown(markdown: String): String =
         .replace(HTML_BR_LINE, "")
         .replace(HTML_BR_INLINE, "  \n")
 
+private val CODE_FENCE_LINE = Regex("""^\s*```[\p{L}\p{N}_+-]*\s*$""")
+
+/**
+ * El editor llegó a guardar cada línea de código en línea con una capa más de
+ * comillas (``texto``, ```texto```…) y al abrirla se veían las sobrantes.
+ * Devuelve esas líneas a `texto`; no toca bloques ``` ni líneas con varios
+ * fragmentos de código.
+ */
+fun collapseInlineCodeLines(markdown: String): String {
+    var inFence = false
+    return markdown.lines().joinToString("\n") { line ->
+        if (CODE_FENCE_LINE.matches(line)) {
+            inFence = !inFence
+            return@joinToString line
+        }
+        if (inFence) return@joinToString line
+        val open = line.takeWhile { it == '`' }.length
+        val close = line.takeLastWhile { it == '`' }.length
+        if (open < 2 || open != close || open * 2 >= line.length) return@joinToString line
+        val inner = line.substring(open, line.length - close)
+        if ('`' in inner) line else "`$inner`"
+    }
+}
+

@@ -201,7 +201,9 @@ private fun splitQuotes(markdown: String): List<MarkdownPiece> {
 }
 
 private fun richLayout(markdown: String, width: Int, metrics: DisplayMetrics): StaticLayout {
-    val state = RichTextState().apply { setMarkdown(ensureRichLinkBoundaries(markdown)) }
+    val state = RichTextState().apply {
+        setMarkdown(ensureRichLinkBoundaries(collapseInlineCodeLines(markdown)))
+    }
     return staticLayout(
         state.annotatedString.toExportSpannable(metrics, inlineCodeRanges(state)),
         width,
