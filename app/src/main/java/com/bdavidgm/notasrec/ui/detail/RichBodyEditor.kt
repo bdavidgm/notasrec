@@ -119,6 +119,7 @@ import com.bdavidgm.notasrec.ui.util.ensureRichLinkBoundaries
 import com.bdavidgm.notasrec.ui.util.parseNoteLinkUid
 import com.mohamedrejeb.richeditor.model.RichSpanStyle
 import com.mohamedrejeb.richeditor.model.RichTextState
+import com.mohamedrejeb.richeditor.model.TextPaddingValues
 import com.mohamedrejeb.richeditor.ui.BasicRichTextEditor
 import com.mohamedrejeb.richeditor.ui.material3.RichText
 import kotlinx.coroutines.FlowPreview
@@ -303,7 +304,12 @@ private val codeSpanStyle = SpanStyle(
     fontFamily = FontFamily.Monospace,
     background = codeBlockBackground,
 )
-private val inlineCodeStyle = RichSpanStyle.Code()
+// rc10 dibuja cada línea 2.sp más alta por arriba y por abajo: en líneas seguidas
+// las cajas se montan y el borde cruza el texto vecino. Con -1.sp quedan dentro
+// de su línea y separadas entre sí.
+private val inlineCodeStyle = RichSpanStyle.Code(
+    padding = TextPaddingValues(horizontal = 2.sp, vertical = (-1).sp),
+)
 private val inlineCodeLine = Regex("^`([^`]*)`$")
 
 private fun isCodeFenceLine(line: String): Boolean {
@@ -1747,7 +1753,7 @@ private fun BodyPhotoBlock(
 }
 
 @Composable
-private fun PhotoActionMenu(
+internal fun PhotoActionMenu(
     canDelete: Boolean,
     onFullscreen: () -> Unit,
     onDelete: () -> Unit,
@@ -1818,7 +1824,7 @@ private fun PhotoMenuAction(
 }
 
 @Composable
-private fun FullscreenPhotoDialog(
+internal fun FullscreenPhotoDialog(
     imageModel: Any,
     contentDescription: String?,
     onDismiss: () -> Unit,

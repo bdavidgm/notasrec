@@ -60,13 +60,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.webkit.WebViewAssetLoader
 import com.bdavidgm.notasrec.R
 import com.bdavidgm.notasrec.data.local.NoteWebPageEntity
+import com.bdavidgm.notasrec.data.resolveInside
 import com.bdavidgm.notasrec.ui.theme.Celeste
 import com.bdavidgm.notasrec.ui.theme.CelesteOscuro
 import com.bdavidgm.notasrec.ui.theme.NegroTexto
@@ -143,6 +147,19 @@ private const val EDIT_SETUP_SCRIPT = """
   };
   window.__notasFlush = save;
   document.addEventListener('input', window.__notasChanged, true);
+  var lastState = '';
+  function reportFormat() {
+    var b = document.queryCommandState('bold');
+    var i = document.queryCommandState('italic');
+    var s = document.queryCommandState('strikeThrough');
+    var key = '' + b + i + s;
+    if (key === lastState) return;
+    lastState = key;
+    NotasEditor.formatState(b, i, s);
+  }
+  window.__notasReportFormat = reportFormat;
+  document.addEventListener('selectionchange', reportFormat);
+  document.addEventListener('input', reportFormat, true);
 })();
 """
 
@@ -267,6 +284,103 @@ private class EditingWebViewClient(
     }
 }
 
+/** Imagen mantenida pulsada en un visor web: qué mostrar y dónde abrir el menú (px del visor). */
+private data class WebImageTarget(val model: Any, val x: Int, val y: Int)
+
+/**
+ * Lo que Coil puede cargar para una imagen del visor: las del dominio interno
+ * se leen de su carpeta de la nota, las `data:` se decodifican y las remotas
+ * se piden por red.
+ */
+private fun webImageModel(context: Context, noteId: Long, url: String): Any? {
+    if (url.startsWith("data:", ignoreCase = true)) {
+        val comma = url.indexOf(',')
+        if (comma < 0 || !url.substring(0, comma).contains(";base64", ignoreCase = true)) return null
+        return runCatching { android.util.Base64.decode(url.substring(comma + 1), android.util.Base64.DEFAULT) }
+            .getOrNull()
+    }
+    val uri = Uri.parse(url)
+    return when {
+        uri.host == ASSET_HOST -> {
+            val path = uri.path ?: return null
+            val (prefix, dir) = when {
+                path.startsWith("/images/") -> "/images/" to "note_images/$noteId"
+                path.startsWith("/web/") -> "/web/" to "note_web/$noteId"
+                else -> return null
+            }
+            runCatching { resolveInside(File(context.filesDir, dir), path.removePrefix(prefix)) }
+                .getOrNull()
+                ?.takeIf { it.isFile }
+        }
+        uri.scheme == "file" -> uri.path?.let(::File)?.takeIf { it.isFile }
+        uri.scheme == "http" || uri.scheme == "https" -> url
+        else -> null
+    }
+}
+
+/**
+ * Pulsación larga sobre una imagen: se resuelve aquí y no llega al WebView (que
+ * si no abriría su selección de texto). El resto de pulsaciones largas sigue igual.
+ */
+private fun WebView.handleImageLongPress(
+    noteId: Long,
+    touchPoint: () -> Pair<Int, Int>,
+    onImage: (WebImageTarget) -> Unit,
+): Boolean {
+    val hit = hitTestResult
+    if (hit.type != WebView.HitTestResult.IMAGE_TYPE &&
+        hit.type != WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+    ) {
+        return false
+    }
+    val (x, y) = touchPoint()
+    fun deliver(url: String?) {
+        val model = url?.takeIf { it.isNotBlank() }?.let { webImageModel(context, noteId, it) } ?: return
+        onImage(WebImageTarget(model, x, y))
+    }
+    if (hit.type == WebView.HitTestResult.IMAGE_TYPE) {
+        deliver(hit.extra)
+    } else {
+        // En una imagen enlazada `extra` puede ser el enlace; la imagen la da requestImageRef.
+        val handler = Handler(Looper.getMainLooper()) { msg ->
+            deliver(msg.data.getString("url") ?: hit.extra)
+            true
+        }
+        requestImageRef(handler.obtainMessage())
+    }
+    return true
+}
+
+/** Menú "Ampliar" junto al dedo y, al elegirlo, la foto a pantalla completa. */
+@Composable
+private fun WebImageMenu(target: WebImageTarget?, onDismiss: () -> Unit) {
+    var fullscreen by remember { mutableStateOf<Any?>(null) }
+    if (target != null) {
+        Popup(
+            alignment = Alignment.TopStart,
+            offset = IntOffset(target.x, target.y),
+            onDismissRequest = onDismiss,
+            properties = PopupProperties(focusable = true),
+        ) {
+            PhotoActionMenu(
+                canDelete = false,
+                onFullscreen = {
+                    fullscreen = target.model
+                    onDismiss()
+                },
+                onDelete = {},
+            )
+        }
+    }
+    fullscreen?.let { model ->
+        FullscreenPhotoDialog(
+            imageModel = model,
+            contentDescription = null,
+            onDismiss = { fullscreen = null },
+        )
+    }
+}
+
 /** Puente del HTML generado de la nota. Las páginas importadas nunca lo reciben. */
 private class NoteHtmlBridge(
     private val onHeight: (Int) -> Unit,
@@ -279,9 +393,17 @@ private class NoteHtmlBridge(
     }
 }
 
-/** Puente del editor de páginas importadas: solo recibe el HTML a guardar. */
+/** Formato en el cursor del editor de páginas importadas, para iluminar la barra. */
+private data class WebFormatState(
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val strike: Boolean = false,
+)
+
+/** Puente del editor de páginas importadas: el HTML a guardar y el formato del cursor. */
 private class WebEditBridge(
     private val onSave: (String) -> Unit,
+    private val onFormat: (WebFormatState) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
 
@@ -289,13 +411,18 @@ private class WebEditBridge(
     fun save(html: String) {
         main.post { onSave(html) }
     }
+
+    @JavascriptInterface
+    fun formatState(bold: Boolean, italic: Boolean, strike: Boolean) {
+        main.post { onFormat(WebFormatState(bold, italic, strike)) }
+    }
 }
 
 /**
  * HTML generado de una nota (texto, fotos, checklists y audios mezclados). Su
  * altura sigue al contenido, así que se desplaza con el resto de la nota.
  */
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 internal fun HtmlDocumentView(
     html: String,
@@ -307,37 +434,55 @@ internal fun HtmlDocumentView(
     val loader = remember(noteId) { buildAssetLoader(context, noteId) }
     var heightPx by remember { mutableIntStateOf(0) }
     val currentNoteLink by rememberUpdatedState(onNoteLink)
+    var imageTarget by remember { mutableStateOf<WebImageTarget?>(null) }
 
-    AndroidView(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .height(if (heightPx > 0) heightPx.dp else 120.dp),
-        factory = { ctx ->
-            WebView(ctx).apply {
-                settings.javaScriptEnabled = true
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                isVerticalScrollBarEnabled = false
-                setBackgroundColor(android.graphics.Color.WHITE)
-                addJavascriptInterface(
-                    NoteHtmlBridge(onHeight = { px -> if (px > 0) heightPx = px }),
-                    "NotasBridge",
-                )
-                webViewClient = NotasWebViewClient(
-                    loader = loader,
-                    onNoteLink = { uid -> currentNoteLink(uid) },
-                    onFinished = { view -> view.evaluateJavascript(REPORT_HEIGHT_SCRIPT, null) },
-                )
-            }
-        },
-        update = { view ->
-            if (view.tag != html) {
-                view.tag = html
-                view.loadDataWithBaseURL("$ASSET_ORIGIN/note/", html, "text/html", "utf-8", null)
-            }
-        },
-        onRelease = { it.destroy() },
-    )
+    ) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    settings.javaScriptEnabled = true
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    isVerticalScrollBarEnabled = false
+                    setBackgroundColor(android.graphics.Color.WHITE)
+                    addJavascriptInterface(
+                        NoteHtmlBridge(onHeight = { px -> if (px > 0) heightPx = px }),
+                        "NotasBridge",
+                    )
+                    webViewClient = NotasWebViewClient(
+                        loader = loader,
+                        onNoteLink = { uid -> currentNoteLink(uid) },
+                        onFinished = { view -> view.evaluateJavascript(REPORT_HEIGHT_SCRIPT, null) },
+                    )
+                    var touchX = 0
+                    var touchY = 0
+                    setOnTouchListener { _, event ->
+                        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                            touchX = event.x.toInt()
+                            touchY = event.y.toInt()
+                        }
+                        false
+                    }
+                    setOnLongClickListener {
+                        handleImageLongPress(noteId, { touchX to touchY }) { imageTarget = it }
+                    }
+                }
+            },
+            update = { view ->
+                if (view.tag != html) {
+                    view.tag = html
+                    view.loadDataWithBaseURL("$ASSET_ORIGIN/note/", html, "text/html", "utf-8", null)
+                }
+            },
+            onRelease = { it.destroy() },
+        )
+        WebImageMenu(target = imageTarget, onDismiss = { imageTarget = null })
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
@@ -354,56 +499,65 @@ private fun ImportedPageWebView(
     val loader = remember(page.noteId) { buildAssetLoader(context, page.noteId) }
     val currentNoteLink by rememberUpdatedState(onNoteLink)
     val loadKey = "${page.entryPath}@${page.importedAtMillis}#$revision"
+    var imageTarget by remember { mutableStateOf<WebImageTarget?>(null) }
 
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            WebView(ctx).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.loadWithOverviewMode = true
-                settings.useWideViewPort = true
-                settings.builtInZoomControls = true
-                settings.displayZoomControls = false
-                settings.allowContentAccess = false
-                // Tras editarla hay que ver la versión guardada, no la de la caché.
-                settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                // Chromium solo abre MHTML desde file://; el resto va por el dominio interno.
-                settings.allowFileAccess = page.isMhtml
-                setBackgroundColor(android.graphics.Color.WHITE)
-                if (embedded) {
-                    // Dentro de la nota con scroll: el gesto es de la página, no de la columna.
+    Box(modifier = modifier) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.loadWithOverviewMode = true
+                    settings.useWideViewPort = true
+                    settings.builtInZoomControls = true
+                    settings.displayZoomControls = false
+                    settings.allowContentAccess = false
+                    // Tras editarla hay que ver la versión guardada, no la de la caché.
+                    settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                    // Chromium solo abre MHTML desde file://; el resto va por el dominio interno.
+                    settings.allowFileAccess = page.isMhtml
+                    setBackgroundColor(android.graphics.Color.WHITE)
+                    var touchX = 0
+                    var touchY = 0
                     setOnTouchListener { view, event ->
                         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                            view.parent?.requestDisallowInterceptTouchEvent(true)
+                            touchX = event.x.toInt()
+                            touchY = event.y.toInt()
+                            // Dentro de la nota con scroll: el gesto es de la página, no de la columna.
+                            if (embedded) view.parent?.requestDisallowInterceptTouchEvent(true)
                         }
                         false
                     }
+                    setOnLongClickListener {
+                        handleImageLongPress(page.noteId, { touchX to touchY }) { imageTarget = it }
+                    }
+                    webViewClient = NotasWebViewClient(
+                        loader = loader,
+                        onNoteLink = { uid -> currentNoteLink(uid) },
+                    )
+                    onWebView(this)
                 }
-                webViewClient = NotasWebViewClient(
-                    loader = loader,
-                    onNoteLink = { uid -> currentNoteLink(uid) },
-                )
-                onWebView(this)
-            }
-        },
-        update = { view ->
-            if (view.tag != loadKey) {
-                view.tag = loadKey
-                view.settings.allowFileAccess = page.isMhtml
-                val url = if (page.isMhtml) {
-                    Uri.fromFile(File(File(context.filesDir, page.rootDir), page.entryPath)).toString()
-                } else {
-                    "$ASSET_ORIGIN/web/" + encodePath(page.entryPath)
+            },
+            update = { view ->
+                if (view.tag != loadKey) {
+                    view.tag = loadKey
+                    view.settings.allowFileAccess = page.isMhtml
+                    val url = if (page.isMhtml) {
+                        Uri.fromFile(File(File(context.filesDir, page.rootDir), page.entryPath)).toString()
+                    } else {
+                        "$ASSET_ORIGIN/web/" + encodePath(page.entryPath)
+                    }
+                    view.loadUrl(url)
                 }
-                view.loadUrl(url)
-            }
-        },
-        onRelease = {
-            onWebView(null)
-            it.destroy()
-        },
-    )
+            },
+            onRelease = {
+                onWebView(null)
+                it.destroy()
+            },
+        )
+        WebImageMenu(target = imageTarget, onDismiss = { imageTarget = null })
+    }
 }
 
 /** Alto del visor/editor de la página dentro de la nota: casi toda la pantalla. */
@@ -509,9 +663,12 @@ internal fun ImportedWebPageEditor(
     var showLinkDialog by remember { mutableStateOf(false) }
     val height = pageViewportHeight()
 
+    var formatState by remember { mutableStateOf(WebFormatState()) }
+
     fun runEdit(script: String) {
         webView?.evaluateJavascript(
-            "(function(){ $script; if (window.__notasChanged) window.__notasChanged(); })();",
+            "(function(){ $script; if (window.__notasChanged) window.__notasChanged();" +
+                " if (window.__notasReportFormat) window.__notasReportFormat(); })();",
             null,
         )
     }
@@ -522,6 +679,7 @@ internal fun ImportedWebPageEditor(
     }
 
     WebEditToolbar(
+        formatState = formatState,
         onCommand = ::command,
         onLink = { showLinkDialog = true },
     )
@@ -552,7 +710,13 @@ internal fun ImportedWebPageEditor(
                         }
                         false
                     }
-                    addJavascriptInterface(WebEditBridge { html -> currentSave(html) }, "NotasEditor")
+                    addJavascriptInterface(
+                        WebEditBridge(
+                            onSave = { html -> currentSave(html) },
+                            onFormat = { formatState = it },
+                        ),
+                        "NotasEditor",
+                    )
                     webViewClient = EditingWebViewClient(loader, page.entryPath)
                     loadUrl("$ASSET_ORIGIN/web/" + encodePath(page.entryPath))
                     webView = this
@@ -595,6 +759,7 @@ internal fun ImportedWebPageEditor(
 
 @Composable
 private fun WebEditToolbar(
+    formatState: WebFormatState,
     onCommand: (String, String?) -> Unit,
     onLink: () -> Unit,
 ) {
@@ -608,8 +773,18 @@ private fun WebEditToolbar(
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 4.dp),
         ) {
-            FormatIconButton(Icons.Filled.FormatBold, stringResource(R.string.cd_format_bold), { onCommand("bold", null) })
-            FormatIconButton(Icons.Filled.FormatItalic, stringResource(R.string.cd_format_italic), { onCommand("italic", null) })
+            FormatIconButton(
+                Icons.Filled.FormatBold,
+                stringResource(R.string.cd_format_bold),
+                { onCommand("bold", null) },
+                selected = formatState.bold,
+            )
+            FormatIconButton(
+                Icons.Filled.FormatItalic,
+                stringResource(R.string.cd_format_italic),
+                { onCommand("italic", null) },
+                selected = formatState.italic,
+            )
             FormatIconButton(
                 Icons.Filled.FormatUnderlined,
                 stringResource(R.string.cd_format_underline),
@@ -619,6 +794,7 @@ private fun WebEditToolbar(
                 Icons.Filled.FormatStrikethrough,
                 stringResource(R.string.cd_format_strikethrough),
                 { onCommand("strikeThrough", null) },
+                selected = formatState.strike,
             )
             WebBlockButton("H1") { onCommand("formatBlock", "<h1>") }
             WebBlockButton("H2") { onCommand("formatBlock", "<h2>") }

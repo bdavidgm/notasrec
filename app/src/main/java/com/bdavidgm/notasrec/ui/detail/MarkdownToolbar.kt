@@ -139,6 +139,13 @@ fun RichMarkdownFormatToolbar(
         if (isAtLineStart(richState, selection.min)) return@LaunchedEffect
         headingLevel = headingLevelOf(richState.getSpanStyle(TextRange(selection.min)))
     }
+    // Estilo del cursor o de la selección, incluido lo que se activó para lo próximo que se escriba.
+    val current = editor?.currentSpanStyle
+    val boldActive = current != null &&
+        (current.fontWeight?.weight ?: 400) >= FontWeight.SemiBold.weight &&
+        headingLevelOf(current) == 0
+    val italicActive = current?.fontStyle == FontStyle.Italic
+    val strikeActive = current?.textDecoration?.contains(TextDecoration.LineThrough) == true
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -155,6 +162,7 @@ fun RichMarkdownFormatToolbar(
             FormatIconButton(
                 imageVector = Icons.Filled.FormatBold,
                 contentDescription = stringResource(R.string.cd_format_bold),
+                selected = boldActive,
                 onClick = {
                     state?.toggleSpanStyle(SpanStyle(fontWeight = FontWeight.Bold))
                 },
@@ -162,6 +170,7 @@ fun RichMarkdownFormatToolbar(
             FormatIconButton(
                 imageVector = Icons.Filled.FormatItalic,
                 contentDescription = stringResource(R.string.cd_format_italic),
+                selected = italicActive,
                 onClick = {
                     state?.toggleSpanStyle(SpanStyle(fontStyle = FontStyle.Italic))
                 },
@@ -169,6 +178,7 @@ fun RichMarkdownFormatToolbar(
             FormatIconButton(
                 imageVector = Icons.Filled.FormatStrikethrough,
                 contentDescription = stringResource(R.string.cd_format_strikethrough),
+                selected = strikeActive,
                 onClick = {
                     state?.toggleSpanStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
                 },
